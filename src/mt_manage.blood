@@ -274,7 +274,7 @@ priv fn mt_channel_stats(mut c: MtClient, p: PeerInfo, include_history: bool, ti
     }
     let m_items: Vec<str> = []
     for k in metric_keys {
-        let mv = res.obj(k)
+        let .Some(mv) = res.obj_view(k) else { continue }
         if mv.cid == CT_STATS_ABS_VALUE_AND_PREV {
             m_items.push("${std.json.encode(k)}:{\"current\":${mv.f64("current")},\"previous\":${mv.f64("previous")}}")
         }
@@ -299,7 +299,8 @@ priv fn mt_channel_stats(mut c: MtClient, p: PeerInfo, include_history: bool, ti
                 if loaded_opt is .Some(lg) { g = move lg }
             }
             if g.cid == CT_STATS_GRAPH {
-                parse_daily_graph_json(gk, g.obj("json").str("data"), mut daily)
+                let .Some(json) = g.obj_view("json") else { continue }
+                parse_daily_graph_json(gk, json.str("data"), mut daily)
             } else if g.cid == CT_STATS_GRAPH_ERROR {
                 unavail.push(std.json.encode(gk))
             }

@@ -9,10 +9,7 @@ pub struct TlWriter {
 pub fn TlWriter.new() -> TlWriter { TlWriter { buf: [] } }
 
 pub fn TlWriter.u32(mut w: TlWriter, v: u32) {
-    w.buf.push((v & 0xffu32).to_u8())
-    w.buf.push(((v >> 8u32) & 0xffu32).to_u8())
-    w.buf.push(((v >> 16u32) & 0xffu32).to_u8())
-    w.buf.push(((v >> 24u32) & 0xffu32).to_u8())
+    w.buf.push_u32_le(v)
 }
 
 pub fn TlWriter.i32(mut w: TlWriter, v: i32) {
@@ -20,8 +17,7 @@ pub fn TlWriter.i32(mut w: TlWriter, v: i32) {
 }
 
 pub fn TlWriter.u64(mut w: TlWriter, v: u64) {
-    w.u32((v & 0xffffffffu64).to_u32())
-    w.u32((v >> 32).to_u32())
+    w.buf.push_u64_le(v)
 }
 
 pub fn TlWriter.i64(mut w: TlWriter, v: i64) {
@@ -37,34 +33,26 @@ pub fn TlWriter.bool(mut w: TlWriter, v: bool) {
 }
 
 pub fn TlWriter.raw(mut w: TlWriter, data: [u8]) {
-    for b in data { w.buf.push(b) }
+    w.buf.push_bytes(data)
 }
 
 pub fn TlWriter.bytes(mut w: TlWriter, data: [u8]) {
     let n = data.len
-    if n < 254 {
+    let header: u64 = if n < 254 {
         w.buf.push(n.to_u8())
-        for b in data { w.buf.push(b) }
-        let rem = (n + 1) % 4
-        if rem != 0 {
-            for _ in 0..(4 - rem) { w.buf.push(0u8) }
-        }
+        1
     } else {
         w.buf.push(254u8)
-        w.buf.push((n & 0xff).to_u8())
-        w.buf.push(((n >> 8) & 0xff).to_u8())
-        w.buf.push(((n >> 16) & 0xff).to_u8())
-        for b in data { w.buf.push(b) }
-        let rem = n % 4
-        if rem != 0 {
-            for _ in 0..(4 - rem) { w.buf.push(0u8) }
-        }
+        w.buf.push_u24_le(n.to_u32())
+        4
     }
+    w.raw(data)
+    let padding = (4 - (header + n) % 4) % 4
+    for _ in 0..padding { w.buf.push(0u8) }
 }
 
 pub fn TlWriter.str(mut w: TlWriter, s: str) {
-    let b = std.bytes.of_str(s)
-    w.bytes(b.view_of())
+    w.bytes(s)
 }
 
 pub fn TlWriter.vec_hdr(mut w: TlWriter, count: u64) {
@@ -167,19 +155,19 @@ pub fn TlObj.bytes(o: TlObj, name: str) -> Vec<u8> {
 }
 
 pub fn TlObj.obj(o: TlObj, name: str) -> TlObj {
-    let .Some(idx) = o.find_idx(name) else { return TlObj.empty() }
+    o.opt_obj(name) ?? TlObj.empty()
+}
+
+pub fn TlObj.obj_view(o: TlObj, name: str) -> Option<view TlObj> from { o } {
+    let .Some(idx) = o.find_idx(name) else { return .None }
     match o.vals[idx] {
-        .Obj(v) => v.clone(),
-        _ => TlObj.empty()
+        .Obj(v) => .Some(v),
+        _ => .None
     }
 }
 
 pub fn TlObj.opt_obj(o: TlObj, name: str) -> Option<TlObj> {
-    let .Some(idx) = o.find_idx(name) else { return .None }
-    match o.vals[idx] {
-        .Obj(v) => .Some(v.clone()),
-        _ => .None
-    }
+    o.obj_view(name).cloned()
 }
 
 pub fn TlObj.vec(o: TlObj, name: str) -> Vec<TlVal> {
@@ -477,6 +465,44 @@ pub fn TlReader.read_object(mut r: TlReader, depth: u64) -> TlObj fails { Proble
 priv fn tl_decode(move data: Vec<u8>) -> TlObj fails { Problem } {
     let r = TlReader.new(move data)
     r.read_object(0)?
+}
+
+test "TL object views and owned lookups agree on missing and non-object fields" {
+    let child = TlObj { cid: CT_PEER_CHANNEL, names: ["channel_id"], vals: [.Long(42)] }
+    let parent = TlObj { names: ["peer", "other"], vals: [.Obj(move child), .Int(7)] }
+    let .Some(peer) = parent.obj_view("peer") else { assert false; return }
+    assert peer.i64("channel_id") == 42
+    for key in ["missing", "other"] {
+        assert parent.opt_obj(key).is_none()
+        assert parent.obj(key).cid == 0
+    }
+    let owned = parent.obj("peer")
+    parent.vals.clear()
+    assert owned.i64("channel_id") == 42
+}
+
+test "TL writer uses little-endian words and pads byte strings at the 254-byte boundary" {
+    let w = TlWriter.new()
+    w.u32(0x89abcdefu32)
+    w.u64(0xfedcba9876543210u64)
+    let words: Vec<u8> = [0xef, 0xcd, 0xab, 0x89, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe]
+    assert w.buf == words
+
+    let data = Vec.filled(254, 0xabu8)
+    w.bytes(data.view_of()[..253])
+    assert w.buf.len() == 268 && w.buf[12] == 253 && w.buf[265] == 0xab
+    assert w.buf[266] == 0 && w.buf[267] == 0
+    w.bytes(data)
+    assert w.buf.len() == 528 && w.buf[268] == 254 && w.buf[269] == 254
+    assert w.buf[270] == 0 && w.buf[271] == 0 && w.buf[525] == 0xab
+    assert w.buf[526] == 0 && w.buf[527] == 0
+    w.str("😀")
+    let r = TlReader.new(move w.buf)
+    assert r.u32()? == 0x89abcdefu32
+    assert r.u64()? == 0xfedcba9876543210u64
+    assert r.bytes()? == data.slice(0, 253)
+    assert r.bytes()? == data
+    assert r.str()? == "😀" && r.remaining() == 0
 }
 
 test "TL encode and table-driven Layer 236 decode including gzip" {
