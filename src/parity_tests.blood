@@ -65,3 +65,73 @@ test "profile status handles missing, valid, and unsafe permissions" {
         posix_chmod(pdir, 0o700u32)?
     }
 }
+
+test "history and live updates render the same borrowed message and skip empty messages" {
+    provide { std.os.Libc, std.sys.Net.Live } {
+        let (fd, other) = std.os.unix_pair()?
+        defer std.sys.Net.close_quiet(move other)
+        let client = MtClient {
+            conn: MtConn { fd: move fd, dc: 2, app_id: 0, auth_key: [], auth_key_id: [], salt: 0, session_id: 0, time_offset: 0 },
+            sess: SessionData {}, sess_path: "", dir: "", profile: "", account: AccountConfig {},
+        }
+        defer MtClient.close(move client)
+        client.peers.insert(42, PeerInfo { id: 42, name: "Example" })
+        let peer = TlObj { cid: CT_PEER_USER, names: ["user_id"], vals: [.Long(42)] }
+        let msg = TlObj {
+            cid: CT_MESSAGE, names: ["id", "peer_id", "message"],
+            vals: [.Int(123), .Obj(move peer), .Str("hello \"there\"")],
+        }
+        let page = TlObj {
+            names: ["messages"],
+            vals: [.Vec([.Obj(TlObj { cid: CT_MESSAGE_EMPTY }), .Obj(msg.clone())])],
+        }
+        let json = tl_message_page_json(page, client)
+        let expected = "{\"id\":123,\"chat\":42,\"chat_name\":\"Example\",\"from_name\":\"Example\",\"from\":42,\"text\":\"hello \\\"there\\\"\"}"
+        assert json == "[$expected]"
+        assert tl_message_page_json(TlObj.empty(), client) == "[]"
+        let bus = EventBus.new()
+        let id = bus.subscribe(42, 0, false)
+        let update = TlObj { cid: CT_UPDATE_NEW_MESSAGE, names: ["message"], vals: [.Obj(move msg)] }
+        let batch = TlObj { cid: CT_UPDATES, names: ["updates"], vals: [.Vec([.Obj(update.clone())])] }
+        let short = TlObj { cid: CT_UPDATE_SHORT, names: ["update"], vals: [.Obj(move update)] }
+        client.dispatch_updates(batch, mut bus)
+        client.dispatch_updates(short, mut bus)
+        let (events, gap) = bus.drain(id)
+        assert !gap && events.len() == 2
+        for ev in events { assert ev.id == 123 && ev.json_msg == expected }
+    }
+}
+
+test "watch consumes multiple frames from one read and daemon accepts only one request document" {
+    provide { std.os.Libc, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Stdio.Capture } {
+        let (client, server) = std.os.unix_pair()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move server)
+        let r = parse(["watch", "-123"])?
+        let stream = "{\"ok\":true,\"event\":\"ready\"}\n{\"ok\":true,\"event\":\"message\"}\n{\"ok\":true,\"event\":\"end\"}\n"
+        assert write_sock_line(server, stream)
+        assert exchange(client, r)? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == stream
+        let request = read_sock_line(server, std.sys.Clock.now() + 1_000_000_000)?
+        assert parse_wire_req(request)?.op == "v3/watch"
+        assert (try parse_wire_req("{\"Op\":\"ping\"}{}")).is_err()
+    }
+}
+
+test "v3 accepts legacy ID spellings and rejects ambiguous or mistyped requests" {
+    let line = "{\"Op\":\"v3/stats part\",\"CallID\":\"42\",\"StoryID\":9,\"Timeout\":0,\"Archive\":{\"IDs\":[5,7],\"MediaID\":12345678901,\"Size\":12,\"Offset\":4},\"Future\":true}"
+    let r = parse_wire_req(line)?
+    assert r.story_id == 9 && r.call_id == "42" && r.timeout_ns == 10_000_000_000
+    assert r.archive.ids.len() == 2 && r.archive.ids[1] == 7
+    assert r.archive.media_id == 12345678901 && r.archive.size == 12 && r.archive.offset == 4
+    let opts = parse_wire_req("{\"Op\":\"ping\"}")?
+    assert opts.limit == 10 && opts.archive.ids.is_empty()
+    for bad in [
+        "{}",
+        "{\"Op\":\"ping\",\"Op\":\"v3/send\"}",
+        "{\"Op\":\"ping\",\"Message\":4294967297}",
+        "{\"Op\":\"ping\",\"Silent\":\"true\"}",
+        "{\"Op\":\"ping\",\"PollChoices\":[1,\"2\"]}",
+        "{\"Op\":\"ping\",\"Archive\":{\"IDs\":[1,null]}}",
+    ] { assert (try parse_wire_req(bad)).is_err() }
+}

@@ -17,9 +17,9 @@ jobs:
         run: scripts/install-blood.sh
       - name: Fetch locked Blood dependencies
         run: blood pkg fetch
-      - run: blood check
-      - run: blood test --release
-      - run: blood build -o bin/clit
+      - run: blood --frozen check
+      - run: blood --frozen test --release
+      - run: blood --frozen build -o bin/clit
       - run: scripts/test-version.sh
       - run: sh scripts/test-install.sh
       - run: scripts/test-release-signing.sh

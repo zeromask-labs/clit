@@ -82,7 +82,7 @@ for target in $targets; do
     printf 'Building %s\n' "$name"
     mkdir "$stage/$name"
     if [ "$mode" = --archive ]; then
-        blood build -o "$stage/$name/clit"
+        blood --frozen build -o "$stage/$name/clit"
     else
         blood_target=""
         case "$target" in
@@ -91,7 +91,7 @@ for target in $targets; do
             linux/amd64)  blood_target=linux-x64 ;;
             *) echo "Unsupported target: $target" >&2; exit 1 ;;
         esac
-        blood build --target "$blood_target" -o "$stage/$name/clit"
+        blood --frozen build --target "$blood_target" -o "$stage/$name/clit"
     fi
     cp README.md "$stage/$name/"
     mkdir -p "$stage/$name/assets" "$stage/$name/skills/clit/agents" "$stage/$name/docs"

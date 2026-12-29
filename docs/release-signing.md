@@ -93,6 +93,7 @@ run these commands from a checkout with the latest tags.
 
 ```sh
 git fetch origin --tags
+blood pkg fetch
 CLIT_VERSION=$(scripts/next-version.sh minor) scripts/stage-release.sh
 ```
 

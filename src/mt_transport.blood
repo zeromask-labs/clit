@@ -107,12 +107,12 @@ priv fn load_session_json(text: str) -> SessionData fails { Problem } {
     let ak_b64 = d.str_or("AuthKey", "") catch { _ => "" }
     let akid_b64 = d.str_or("AuthKeyID", "") catch { _ => "" }
     let ak: Vec<u8> = if ak_b64.is_empty() { [] } else {
-        std.enc.base64_decode_vec(std.bytes.of_str(ak_b64).view_of(), std.enc.Base64.Standard) catch {
+        std.enc.base64_decode_vec(ak_b64, std.enc.Base64.Standard) catch {
             _ => fail operational("invalid session auth key")
         }
     }
     let akid: Vec<u8> = if akid_b64.is_empty() { [] } else {
-        std.enc.base64_decode_vec(std.bytes.of_str(akid_b64).view_of(), std.enc.Base64.Standard) catch {
+        std.enc.base64_decode_vec(akid_b64, std.enc.Base64.Standard) catch {
             _ => fail operational("invalid session auth key id")
         }
     }
@@ -130,8 +130,8 @@ priv fn load_session_json(text: str) -> SessionData fails { Problem } {
                 let e_ak_s = ec.str_or("AuthKey", "") catch { _ => "" }
                 let e_id_s = ec.str_or("AuthKeyID", "") catch { _ => "" }
                 if !e_ak_s.is_empty() && !e_id_s.is_empty() {
-                    let e_ak = std.enc.base64_decode_vec(std.bytes.of_str(e_ak_s).view_of(), std.enc.Base64.Standard) catch { _ => continue }
-                    let e_id = std.enc.base64_decode_vec(std.bytes.of_str(e_id_s).view_of(), std.enc.Base64.Standard) catch { _ => continue }
+                    let e_ak = std.enc.base64_decode_vec(e_ak_s, std.enc.Base64.Standard) catch { _ => continue }
+                    let e_id = std.enc.base64_decode_vec(e_id_s, std.enc.Base64.Standard) catch { _ => continue }
                     let e_salt = ec.i64_or("Salt", 0) catch { _ => 0 }
                     let e_auth = ec.bool_or("Authorized", false) catch { _ => false }
                     if e_ak.len() == 256 && e_id.len() == 8 {
@@ -202,7 +202,7 @@ priv fn load_session_file(path: str) -> Option<SessionData> needs { std.sys.Fs }
 
 priv fn save_session_file(path: str, s: SessionData)
     needs { std.sys.Fs, std.os.Libc, std.sys.Random, Posix } fails { Problem } {
-    let data = std.bytes.of_str(save_session_json(s))
+    let data = std.text.into_bytes(save_session_json(s))
     let parent = std.path.parent(path) catch { _ => "." }
     let tok = random_base32_token()?
     let tmp = "$parent/.session-$tok.tmp"
@@ -258,12 +258,10 @@ priv fn fd_write_all(fd: std.os.Fd, data: [u8], deadline_ns: u64)
 priv fn fd_read_exact(fd: std.os.Fd, n: u64, deadline_ns: u64) -> Vec<u8>
     needs { std.os.Libc, std.sys.Clock } fails { Problem } {
     let out: Vec<u8> = Vec.with_capacity(n)
-    let tmp: [u8; 4096] = [0u8; 4096]
     while out.len() < n {
         let now = std.sys.Clock.now()
         if deadline_ns != 0 && now >= deadline_ns { fail operational("Telegram connection timed out") }
-        let want = std.num.min(n - out.len(), 4096)
-        let got = std.os.Libc.read(fd.borrow().raw_fd(), mut tmp[0..want]) catch {
+        let got = out.read_from_fd_upto(fd, n - out.len()) catch {
             std.os.Errno { code } => {
                 if code == std.os.EINTR { continue }
                 if code == std.os.EAGAIN {
@@ -278,15 +276,13 @@ priv fn fd_read_exact(fd: std.os.Fd, n: u64, deadline_ns: u64) -> Vec<u8>
             }
         }
         if got == 0 { fail operational("Telegram connection closed") }
-        if got < 0 { fail operational("Telegram socket read error") }
-        for i in 0..got.to_u64() { out.push(tmp[i]) }
     }
     out
 }
 
 priv fn mt_send_frame(fd: std.os.Fd, payload: [u8], deadline_ns: u64)
     needs { std.os.Libc, std.sys.Clock } fails { Problem } {
-    let w = TlWriter.new()
+    let w = TlWriter { buf: Vec.with_capacity(4 + payload.len) }
     w.u32(payload.len.to_u32())
     w.raw(payload)
     fd_write_all(fd, w.buf.view_of(), deadline_ns)?
@@ -295,11 +291,11 @@ priv fn mt_send_frame(fd: std.os.Fd, payload: [u8], deadline_ns: u64)
 priv fn mt_recv_frame(fd: std.os.Fd, deadline_ns: u64) -> Vec<u8>
     needs { std.os.Libc, std.sys.Clock } fails { Problem } {
     let hdr = fd_read_exact(fd, 4, deadline_ns)?
-    let r = TlReader.new(move hdr)
+    let r = TlReader.new(hdr)
     let len = r.u32()?.to_u64()
     if len == 4 {
         let err_b = fd_read_exact(fd, 4, deadline_ns)?
-        let er = TlReader.new(move err_b)
+        let er = TlReader.new(err_b)
         let code = er.i32()?
         if code == -404i32 { fail rpc_problem(401i32, "AUTH_KEY_UNREGISTERED") }
         if code == -429i32 { fail rpc_problem(420i32, "FLOOD_WAIT_5") }
@@ -330,7 +326,7 @@ priv fn send_plain_rpc(fd: std.os.Fd, body: [u8], last_id: i64, deadline_ns: u64
 
     let frame = mt_recv_frame(fd, deadline_ns)?
     if frame.len() < 20 { fail operational("short unencrypted MTProto response") }
-    let r = TlReader.new(move frame)
+    let r = TlReader.new(frame)
     let _akid = r.i64()?
     let _rmid = r.i64()?
     let rlen = r.i32()?
@@ -357,7 +353,7 @@ priv fn dh_exchange(fd: std.os.Fd, dc: i32, deadline_ns: u64) -> (Vec<u8>, Vec<u
     w1.raw(nonce.view_of())
     let (mid1, resp1) = send_plain_rpc(fd, w1.buf.view_of(), last_id, deadline_ns)?
     last_id = mid1
-    let res_pq = tl_decode(move resp1)?
+    let res_pq = tl_decode(resp1)?
     if res_pq.cid != TL_RES_PQ { fail operational("unexpected DH resPQ response") }
     if !bytes_eq(res_pq.bytes("nonce").view_of(), nonce.view_of()) { fail operational("DH nonce mismatch") }
     let server_nonce = res_pq.bytes("server_nonce")
@@ -399,7 +395,7 @@ priv fn dh_exchange(fd: std.os.Fd, dc: i32, deadline_ns: u64) -> (Vec<u8>, Vec<u
     let (mid2, resp2) = send_plain_rpc(fd, w2.buf.view_of(), last_id, deadline_ns)?
     last_id = mid2
 
-    let dh_params = tl_decode(move resp2)?
+    let dh_params = tl_decode(resp2)?
     if dh_params.cid != TL_SERVER_DH_PARAMS_OK { fail operational("DH params rejected by Telegram") }
     if !bytes_eq(dh_params.bytes("nonce").view_of(), nonce.view_of()) ||
        !bytes_eq(dh_params.bytes("server_nonce").view_of(), server_nonce.view_of()) {
@@ -411,11 +407,9 @@ priv fn dh_exchange(fd: std.os.Fd, dc: i32, deadline_ns: u64) -> (Vec<u8>, Vec<u
     let (tmp_key, tmp_iv) = tmp_aes_key_iv(new_nonce.view_of(), server_nonce.view_of())
     let ans_plain = aes_ige_decrypt(tmp_key, tmp_iv, enc_ans.view_of())
     let ans_hash = ans_plain.view_of()[0..20]
-    let ans_body: Vec<u8> = Vec.with_capacity(ans_plain.len() - 20)
-    for i in 20..ans_plain.len() { ans_body.push(ans_plain[i]) }
-    let r_ans = TlReader.new(move ans_body)
+    let r_ans = TlReader.new(ans_plain.view_of()[20..])
     let srv_dh = r_ans.read_object(0)?
-    let used_len = r_ans.pos
+    let used_len = r_ans.cursor.pos()
     let check_hash = std.crypto.sha1(ans_plain.view_of()[20..20 + used_len])
     if !bytes_eq(ans_hash, check_hash) { fail operational("DH answer hash mismatch") }
     if srv_dh.cid != TL_SERVER_DH_INNER_DATA { fail operational("unexpected server_DH_inner_data") }
@@ -470,7 +464,7 @@ priv fn dh_exchange(fd: std.os.Fd, dc: i32, deadline_ns: u64) -> (Vec<u8>, Vec<u
     w3.bytes(cdh_enc.view_of())
     let (_, resp3) = send_plain_rpc(fd, w3.buf.view_of(), last_id, deadline_ns)?
 
-    let dh_gen = tl_decode(move resp3)?
+    let dh_gen = tl_decode(resp3)?
     if dh_gen.cid != TL_DH_GEN_OK { fail operational("DH key generation rejected by Telegram") }
     let ak_sha1 = std.crypto.sha1(auth_key.view_of())
     let h_check = std.crypto.Sha1.new()
@@ -559,7 +553,7 @@ pub fn MtConn.connect(
     let sid_b = std.sys.Random.bytes(8) catch {
         _ => { std.sys.Net.close_quiet(move fd); fail operational("random source failed") }
     }
-    let sid_r = TlReader.new(move sid_b)
+    let sid_r = TlReader.new(sid_b)
     let session_id = sid_r.i64() catch { _ => 1 }
     MtConn {
         fd,
@@ -630,18 +624,18 @@ priv fn MtConn.recv_encrypted(mut c: MtConn, deadline_ns: u64) -> (i64, i32, TlO
     if !bytes_eq(msg_key, expected_mk) {
         fail operational("MTProto msg_key verification failed")
     }
-    let r = TlReader.new(move plain)
+    let r = TlReader.new(plain)
     let _salt = r.i64()?
     let sid = r.i64()?
     if sid != c.session_id { fail operational("MTProto session_id mismatch") }
     let msg_id = r.i64()?
     let seq_no = r.i32()?
     let nbytes = r.i32()?
-    if nbytes <= 0 || nbytes.to_u64() > r.remaining() {
+    if nbytes <= 0 {
         fail operational("MTProto inner length invalid")
     }
-    let body_bytes = r.fixed(nbytes.to_u64())?
-    let obj = tl_decode(move body_bytes)?
+    let body_bytes = r.cursor.take(nbytes.to_u64()) ?? fail operational("MTProto inner length invalid")
+    let obj = tl_decode(body_bytes)?
     if (seq_no & 1i32) != 0i32 {
         c.pending_acks.push(msg_id)
     }
@@ -676,38 +670,40 @@ priv fn MtConn.flush_acks(mut c: MtConn, deadline_ns: u64)
     let _ = c.send_encrypted(w.buf.view_of(), false, deadline_ns)?
 }
 
+// Acknowledge every content-related inner message, including messages after
+// the matching result. Both the RPC loop and the background poll use this path.
+priv fn unpack_messages(move msg: TlObj, mut acks: Vec<i64>) -> Vec<TlObj> {
+    if msg.cid != TL_MSG_CONTAINER { return [move msg] }
+    let .Vec(messages) = msg.into_field("messages") else { return [] }
+    let bodies: Vec<TlObj> = Vec.with_capacity(messages.len())
+    for item in move messages {
+        let .Obj(envelope) = move item else { continue }
+        if (envelope.i32("seqno") & 1i32) != 0i32 { acks.push(envelope.i64("msg_id")) }
+        bodies.push(envelope.into_obj("body"))
+    }
+    bodies
+}
+
 pub fn MtConn.invoke(mut c: MtConn, query: [u8], timeout_ns: u64) -> TlObj
     needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
     let deadline = std.sys.Clock.now() + timeout_ns
     for attempt in 0..4 {
         let _ = attempt
-        let payload: Vec<u8> = if !c.initialized {
-            wrap_init_layer(c.app_id, query)
+        let req_id = if c.initialized {
+            c.send_encrypted(query, true, deadline)?
         } else {
-            let v: Vec<u8> = Vec.with_capacity(query.len)
-            for b in query { v.push(b) }
-            v
+            let init = wrap_init_layer(c.app_id, query)
+            c.send_encrypted(init, true, deadline)?
         }
-        let req_id = c.send_encrypted(payload.view_of(), true, deadline)?
         let retry = false
         loop {
             let (srv_mid, _, msg) = c.recv_encrypted(deadline)?
-            let items: Vec<TlObj> = if msg.cid == TL_MSG_CONTAINER {
-                let list: Vec<TlObj> = []
-                for m in msg.objs("messages") {
-                    let mid = m.i64("msg_id")
-                    if (m.i32("seqno") & 1i32) != 0i32 { c.pending_acks.push(mid) }
-                    list.push(m.obj("body"))
-                }
-                list
-            } else {
-                [move msg]
-            }
+            let items = unpack_messages(move msg, mut c.pending_acks)
             for item in move items {
                 if item.cid == TL_RPC_RESULT && item.i64("req_msg_id") == req_id {
                     c.initialized = true
                     c.flush_acks(deadline) catch { _ => () }
-                    let res = item.obj("result")
+                    let res = item.into_obj("result")
                     if res.cid == TL_RPC_ERROR {
                         fail rpc_problem(res.i32("error_code"), res.str("error_message"))
                     }
@@ -756,26 +752,13 @@ pub fn MtConn.send_ping(mut c: MtConn, ping_id: i64)
 // Non-blocking poll for incoming server push updates (used by daemon background loop)
 pub fn MtConn.poll_updates(mut c: MtConn, wait_ms: i32) -> Vec<TlObj>
     needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
-    let out: Vec<TlObj> = []
-    if !c.queued_updates.is_empty() {
-        for u in move std.mem.take(mut c.queued_updates) { out.push(move u) }
-    }
+    let out = std.mem.take(mut c.queued_updates)
     let pb = std.os.poll_batch(c.fd.borrow().raw_fd(), 1i16) // POLLIN
     let n = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), wait_ms) catch { _ => 0i32 }
     if n <= 0i32 { return out }
     let deadline = std.sys.Clock.now() + 5_000_000_000
     let (_, _, msg) = c.recv_encrypted(deadline)?
-    let items: Vec<TlObj> = if msg.cid == TL_MSG_CONTAINER {
-        let list: Vec<TlObj> = []
-        for m in msg.objs("messages") {
-            let mid = m.i64("msg_id")
-            if (m.i32("seqno") & 1i32) != 0i32 { c.pending_acks.push(mid) }
-            list.push(m.obj("body"))
-        }
-        list
-    } else {
-        [move msg]
-    }
+    let items = unpack_messages(move msg, mut c.pending_acks)
     for item in move items {
         if item.cid is CT_UPDATES | CT_UPDATES_COMBINED | CT_UPDATE_SHORT |
                   CT_UPDATE_SHORT_MESSAGE | CT_UPDATE_SHORT_CHAT_MESSAGE |
@@ -864,4 +847,25 @@ test "session JSON round-trip and encrypted MTProto 2.0 RPC over unix_pair" {
         assert got.i64("req_msg_id") == mid
         assert got.obj("result").cid == TL_BOOL_TRUE
     }
+}
+
+test "message containers retain nested RPC data and acknowledge only odd sequence numbers" {
+    let packet = TlWriter.new()
+    packet.u32(TL_MSG_CONTAINER)
+    packet.i32(3i32)
+    for i in 1..4 {
+        packet.i64(i.to_i64())
+        packet.i32(i.to_i32())
+        packet.i32(16i32)
+        packet.u32(TL_RPC_RESULT)
+        packet.i64(100 + i.to_i64())
+        packet.u32(TL_BOOL_TRUE)
+    }
+    let acks: Vec<i64> = []
+    let messages = unpack_messages(tl_decode(packet.buf)?, mut acks)
+    assert acks.len() == 2 && acks[0] == 1 && acks[1] == 3
+    assert messages.len() == 3 && messages[1].i64("req_msg_id") == 102
+    for msg in move messages { assert msg.into_obj("result").bool("value") }
+    packet.buf.truncate(packet.buf.len() - 1)
+    assert (try tl_decode(packet.buf)).is_err()
 }

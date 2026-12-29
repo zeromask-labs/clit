@@ -27,7 +27,7 @@ priv fn mt_get_raw_msg(mut c: MtClient, p: PeerInfo, id: i32, timeout_ns: u64) -
     c.ingest_entities(res.objs("users"), res.objs("chats"))
     for m in res.objs("messages") {
         if m.cid != CT_MESSAGE_EMPTY && m.i32("id") == id {
-            return m.clone()
+            return m.to_owned()
         }
     }
     fail operational("message $id not found")
@@ -152,14 +152,14 @@ priv fn mt_list_dialogs(mut c: MtClient, query: str, folder: i32, archived: bool
 
         let msg_dates: Map<str, i32> = Map.new()
         for m in res.objs("messages") {
-            let mpid = tl_peer_id(m.obj("peer_id"))
+            let mpid = m.peer_id("peer_id")
             msg_dates.insert("$mpid:${m.i32("id")}", m.i32("date"))
         }
         let page_seen: i32 = 0i32
         for d in res.objs("dialogs") {
             if d.cid != CT_DIALOG { continue }
             page_seen += 1i32
-            let pid = tl_peer_id(d.obj("peer"))
+            let pid = d.peer_id("peer")
             let top_msg = d.i32("top_message")
             let ucnt = d.i32("unread_count")
             let umark = d.bool("unread_mark")
@@ -254,7 +254,7 @@ priv fn mt_find(mut c: MtClient, query: str, limit: i32, timeout_ns: u64) -> str
     "[${std.text.join(items, ",")}]"
 }
 
-priv fn mt_messages(
+priv fn mt_message_page(
     mut c: MtClient,
     p: PeerInfo,
     query: str,
@@ -267,7 +267,7 @@ priv fn mt_messages(
     max_date: i32,
     limit: i32,
     timeout_ns: u64,
-) -> (str, Vec<TlObj>)
+) -> TlObj
     needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
     let use_search = !query.is_empty() || !filter.is_empty() || from_peer.is_some() || min_date > 0i32 || max_date > 0i32
     let w = TlWriter.new()
@@ -314,14 +314,27 @@ priv fn mt_messages(
     }
     let res = c.invoke(w.buf.view_of(), timeout_ns)?
     c.ingest_entities(res.objs("users"), res.objs("chats"))
-    let raw_msgs: Vec<TlObj> = []
-    let items: Vec<str> = []
-    for m in res.objs("messages") {
-        if m.cid == CT_MESSAGE_EMPTY { continue }
-        items.push(tl_message_to_json(m, c))
-        raw_msgs.push(m.clone())
+    res
+}
+
+priv fn mt_latest_message_id(mut c: MtClient, p: PeerInfo, topic: i32, timeout_ns: u64) -> i32
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let page = mt_message_page(mut c, p, "", "", .None, topic, 0i32, 0i32, 0i32, 0i32, 1i32, timeout_ns)?
+    for m in page.objs("messages") {
+        if m.cid != CT_MESSAGE_EMPTY { return m.i32("id") }
     }
-    ("[${std.text.join(items, ",")}]", move raw_msgs)
+    0i32
+}
+
+priv fn tl_message_page_json(page: TlObj, c: MtClient) -> str {
+    let out = "["
+    for m in page.objs("messages") {
+        if m.cid == CT_MESSAGE_EMPTY { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push(tl_message_to_json(m, c))
+    }
+    out.push("]")
+    out
 }
 
 priv fn mt_search_all(
@@ -375,7 +388,7 @@ priv fn mt_search_all(
     let last_id: i32 = 0i32
     for m in res.objs("messages") {
         if m.cid == CT_MESSAGE_EMPTY { continue }
-        let chat_id = tl_peer_id(m.obj("peer_id"))
+        let chat_id = m.peer_id("peer_id")
         last_peer = chat_id
         last_id = m.i32("id")
         if rule_opt is .Some(rule) {
@@ -737,8 +750,7 @@ priv fn mt_wait_incoming(
     defer bus.unsubscribe(sub_id)
     let cur_after = after
     if cur_after == 0i32 {
-        let (_, hist) = mt_messages(mut c, p, "", "", .None, topic, 0i32, 0i32, 0i32, 0i32, 1i32, 5_000_000_000)?
-        if !hist.is_empty() { cur_after = hist[0].i32("id") }
+        cur_after = mt_latest_message_id(mut c, p, topic, 5_000_000_000)?
     }
     let deadline = std.sys.Clock.now() + timeout_ns
     loop {

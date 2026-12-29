@@ -37,9 +37,8 @@ priv fn load_account(dir: str, profile: str) -> AccountConfig needs { std.sys.Fs
 
 priv fn save_account(dir: str, a: AccountConfig) needs { std.sys.Fs, Posix } fails { Problem } {
     let body = "{\"app_id\":${a.app_id},\"app_hash\":${std.json.encode(a.app_hash)},\"user_id\":${a.user_id}}\n"
-    let b = std.bytes.of_str(body)
     let path = "$dir/account.json"
-    std.sys.Fs.write_atomic(path, b.view_of()) catch { _ => fail operational("cannot save account configuration") }
+    std.sys.Fs.write_atomic(path, body) catch { _ => fail operational("cannot save account configuration") }
     posix_chmod(path, 0o600u32)?
 }
 
@@ -89,8 +88,10 @@ priv fn is_stale_session_error(p: Problem) -> bool {
     false
 }
 
-priv fn perform_srp_auth(mut conn: MtConn, password: str, timeout_ns: u64) -> TlObj
-    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+priv fn perform_srp_auth(mut conn: MtConn, timeout_ns: u64) -> TlObj
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Tty } fails { Problem } {
+    let password = prompt_secret("Two-step verification password")?
+    defer std.crypto.Secret.wipe(move password)
     let wp = TlWriter.new()
     wp.u32(FN_ACCOUNT_GET_PASSWORD)
     let pwd = conn.invoke(wp.buf.view_of(), timeout_ns)?
@@ -106,9 +107,8 @@ priv fn perform_srp_auth(mut conn: MtConn, password: str, timeout_ns: u64) -> Tl
     let g = algo.i32("g").to_u32()
     let p_bytes = algo.bytes("p")
     let a_rand = std.sys.Random.bytes(256) catch { _ => fail operational("random source failed") }
-    let pw_bytes = std.bytes.of_str(password)
     let (a_pub, m1) = compute_srp(
-        pw_bytes.view_of(), salt1.view_of(), salt2.view_of(),
+        password.expose_bytes(), salt1.view_of(), salt2.view_of(),
         g, p_bytes.view_of(), srp_b.view_of(), a_rand.view_of()
     )?
     let wc = TlWriter.new()
@@ -120,13 +120,25 @@ priv fn perform_srp_auth(mut conn: MtConn, password: str, timeout_ns: u64) -> Tl
     conn.invoke(wc.buf.view_of(), timeout_ns)?
 }
 
-priv fn prompt_secret(label: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Problem } {
+priv fn prompt_secret(label: str) -> std.crypto.Secret<std.bytes.Bytes> needs { std.sys.Stdio, std.sys.Tty } fails { Problem } {
     let raw = std.sys.Tty.prompt_no_echo("$label (hidden) ", 512) catch {
         _ => fail operational("login requires an interactive terminal")
     }
-    let s = raw.view_of().to_str() catch { _ => fail operational("invalid UTF-8 input") }
-    if s.is_empty() { fail operational("empty input") }
-    s
+    login_secret(move raw)?
+}
+
+priv fn login_secret(move raw: std.bytes.Bytes) -> std.crypto.Secret<std.bytes.Bytes> fails { Problem } {
+    errdefer raw.zeroize()
+    if raw.is_empty() { fail operational("empty input") }
+    std.bytes.validate_utf8(raw) catch { _ => fail operational("invalid UTF-8 input") }
+    std.crypto.Secret.from_mut(mut raw)
+}
+
+// Only the app credentials need ordinary strings for the saved account.
+priv fn prompt_account_field(label: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Problem } {
+    let field = prompt_secret(label)?
+    defer std.crypto.Secret.wipe(move field)
+    field.expose_bytes().to_str() catch { _ => fail operational("invalid UTF-8 input") }
 }
 
 priv fn auth_user_id(auth_obj: TlObj) -> i64 fails { Problem } {
@@ -141,7 +153,6 @@ priv fn auth_user_id(auth_obj: TlObj) -> i64 fails { Problem } {
 
 priv fn write_private_file(path: str, content: str)
     needs { std.sys.Fs, std.os.Libc, std.sys.Random, Posix } fails { Problem } {
-    let data = std.bytes.of_str(content)
     let parent = std.path.parent(path) catch { _ => "." }
     let tok = random_base32_token()?
     let tmp = "$parent/.qr-$tok.tmp"
@@ -149,8 +160,8 @@ priv fn write_private_file(path: str, content: str)
         _ => fail operational("cannot write QR login page")
     }
     let w_res: Result<(), Problem> = try {
-        let n = fd.pwrite(data.view_of(), 0) catch { _ => fail operational("cannot write QR login page") }
-        if n != data.len() { fail operational("cannot write QR login page") }
+        let n = fd.pwrite(content, 0) catch { _ => fail operational("cannot write QR login page") }
+        if n != content.len() { fail operational("cannot write QR login page") }
     }
     std.sys.Fs.close_quiet(move fd)
     if w_res is .Err(e) {
@@ -220,10 +231,10 @@ priv fn run_login(dir: str, profile: str, phone_mode: bool, cli_qr: bool, test_a
             if id_s.is_empty() || hash_s.is_empty() {
                 std.sys.Stdio.eprintln("Use your API development credentials from my.telegram.org/apps.")
             }
-            if id_s.is_empty() { id_s = prompt_secret("API ID")? }
+            if id_s.is_empty() { id_s = prompt_account_field("API ID")? }
             let app_id = std.num.parse_i64(id_s.trim()) catch { _ => fail operational("invalid API ID") }
             if app_id <= 0 || app_id > 2147483647 { fail operational("invalid API ID") }
-            if hash_s.is_empty() { hash_s = prompt_secret("API hash")? }
+            if hash_s.is_empty() { hash_s = prompt_account_field("API hash")? }
             hash_s = hash_s.trim()
             if hash_s.is_empty() { fail operational("empty API hash") }
             AccountConfig { app_id: app_id.to_i32(), app_hash: move hash_s, user_id: 0 }
@@ -241,15 +252,17 @@ priv fn run_login(dir: str, profile: str, phone_mode: bool, cli_qr: bool, test_a
     let uid: i64 = 0
     if phone_mode {
         let phone = prompt_secret("Phone including country code")?
+        defer std.crypto.Secret.wipe(move phone)
         let sent = loop {
             let w = TlWriter.new()
             w.u32(FN_AUTH_SEND_CODE)
-            w.str(phone)
+            w.bytes(phone.expose_bytes())
             w.i32(acc.app_id)
             w.str(acc.app_hash)
             w.u32(CT_CODE_SETTINGS)
             w.u32(0u32) // flags = 0
             let res: Result<TlObj, Problem> = try conn.invoke(w.buf.view_of(), 30_000_000_000)
+            w.buf.zeroize()
             match res {
                 .Ok(obj) => break obj,
                 .Err(p) => {
@@ -274,17 +287,18 @@ priv fn run_login(dir: str, profile: str, phone_mode: bool, cli_qr: bool, test_a
         let ws = TlWriter.new()
         ws.u32(FN_AUTH_SIGN_IN)
         ws.u32(1u32) // flags: bit 0 = phone_code
-        ws.str(phone)
+        ws.bytes(phone.expose_bytes())
         ws.str(code_hash)
-        ws.str(code)
+        ws.bytes(code.expose_bytes())
+        std.crypto.Secret.wipe(move code)
         let sign_res: Result<TlObj, Problem> = try conn.invoke(ws.buf.view_of(), 30_000_000_000)
+        ws.buf.zeroize()
         let auth_obj = match sign_res {
             .Ok(obj) => obj,
             .Err(p) => {
                 if rpc_error_from_problem(p) is .Some(e) {
                     if e.kind == "SESSION_PASSWORD_NEEDED" {
-                        let pw = prompt_secret("Two-step verification password")?
-                        perform_srp_auth(mut conn, pw, 30_000_000_000)?
+                        perform_srp_auth(mut conn, 30_000_000_000)?
                     } else { fail p }
                 } else { fail p }
             }
@@ -320,8 +334,7 @@ priv fn run_login(dir: str, profile: str, phone_mode: bool, cli_qr: bool, test_a
                         if e.kind == "SESSION_PASSWORD_NEEDED" {
                             let _ = try posix_unlink(qr_path)
                             close_sigs_opt(std.mem.replace(mut sigs, .None))
-                            let pw = prompt_secret("Two-step verification password")?
-                            let auth_obj = perform_srp_auth(mut conn, pw, 30_000_000_000)?
+                            let auth_obj = perform_srp_auth(mut conn, 30_000_000_000)?
                             uid = auth_user_id(auth_obj)?
                             break
                         }
@@ -352,8 +365,7 @@ priv fn run_login(dir: str, profile: str, phone_mode: bool, cli_qr: bool, test_a
                                     if e.kind == "SESSION_PASSWORD_NEEDED" {
                                         let _ = try posix_unlink(qr_path)
                                         close_sigs_opt(std.mem.replace(mut sigs, .None))
-                                        let pw = prompt_secret("Two-step verification password")?
-                                        let auth_obj = perform_srp_auth(mut conn, pw, 30_000_000_000)?
+                                        let auth_obj = perform_srp_auth(mut conn, 30_000_000_000)?
                                         uid = auth_user_id(auth_obj)?
                                         break
                                     }
@@ -383,12 +395,12 @@ priv fn run_login(dir: str, profile: str, phone_mode: bool, cli_qr: bool, test_a
                                         use_cli_qr = true
                                         std.sys.Stdio.eprintln("Could not open browser; rendering QR in terminal")
                                         let qr_s = qr_terminal_string(url)?
-                                        let _ = std.sys.Stdio.write_err_bytes(std.bytes.of_str(qr_s).view_of()) catch { _ => () }
+                                        let _ = std.sys.Stdio.write_err_bytes(qr_s) catch { _ => () }
                                     }
                                 }
                             } else {
                                 let qr_s = qr_terminal_string(url)?
-                                let _ = std.sys.Stdio.write_err_bytes(std.bytes.of_str(qr_s).view_of()) catch { _ => () }
+                                let _ = std.sys.Stdio.write_err_bytes(qr_s) catch { _ => () }
                             }
                             last_url = move url
                         }
@@ -492,4 +504,18 @@ priv fn run_offline_logout(dir: str, profile: str) -> str
     }
     clear_logout_files(dir, profile, acc)?
     "{\"ok\":true,\"action\":\"logout\",\"logout\":{\"profile\":${std.json.encode(profile)},\"remote\":${std.json.encode(remote)},\"local_cleared\":true},\"ms\":0}\n"
+}
+
+test "hidden input keeps UTF-8 bytes intact and rejects empty or malformed text" {
+    let secret = login_secret(std.text.into_bytes("test 🔑"))?
+    defer std.crypto.Secret.wipe(move secret)
+    assert secret.expose_bytes().eq("test 🔑")
+    let bad: Vec<Vec<u8>> = [[], [255]]
+    for data in move bad {
+        let result: Result<(), Problem> = try {
+            let input = login_secret(std.bytes.Bytes.from_vec(move data))?
+            std.crypto.Secret.wipe(move input)
+        }
+        assert result.is_err()
+    }
 }

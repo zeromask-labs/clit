@@ -42,6 +42,8 @@ priv fn wire(r: Request) -> str {
     body
 }
 
+priv const MAX_REPLY_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_REQUEST_BYTES: u64 = 256 * 1024
 priv const LOST: str = "lost daemon response, check the chat before retrying"
 priv const WATCH_LOST: str = "watch connection lost, check history before restarting"
 priv const INCOMPATIBLE: str = "incompatible daemon, run clit daemon stop for this profile and retry"
@@ -79,10 +81,9 @@ priv fn frame(line: [u8], watch: bool) -> (bool, str) fails { Problem, std.json.
 // switches from its setup deadline to an indefinite stream at ready.
 priv fn exchange(fd: std.os.Fd, r: Request) -> u8
     needs { std.sys.Poll, std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { Problem } {
-    let tx = std.bytes.Bytes.new()
     let ping = r.name == "status"
-    if ping { tx.push_str("{\"Op\":\"ping\"}\n") } else { tx.push_str(wire(r)) }
-    if tx.len() > 256 * 1024 { fail usage("request too large for daemon") }
+    let tx = std.text.into_bytes(if ping { "{\"Op\":\"ping\"}\n" } else { wire(r) })
+    if tx.len() > MAX_REQUEST_BYTES { fail usage("request too large for daemon") }
     let deadline = std.sys.Clock.now() + 2_000_000_000 + (if ping { 0 } else { r.timeout().to_u64() })
     let poll = std.sys.Poll.open() catch { _ => fail operational("cannot open daemon poller") }
     defer close_poll(mut poll)
@@ -111,8 +112,11 @@ priv fn exchange(fd: std.os.Fd, r: Request) -> u8
         }
         if n == 0 { fail operational(lost.clone()) }
         let start: u64 = 0
-        for i in old..buf.len() {
-            if buf.byte(i) != '\n' { continue }
+        let search = old
+        while search < buf.len() {
+            let i = std.bytes.find_byte(buf, search, buf.len(), '\n')
+            if i == buf.len() { break }
+            if i - start + 1 > MAX_REPLY_BYTES { fail operational(lost.clone()) }
             let line = buf.view_of()[start..i+1]
             let (ok, event) = frame(line, watch) catch { std.json.Bad { .. } => fail operational(lost.clone()), _ => ? }
             if ping { return if ok { 0 } else { 1 } }
@@ -121,9 +125,10 @@ priv fn exchange(fd: std.os.Fd, r: Request) -> u8
             if !watch || event == "end" { return 0 }
             if event == "ready" { deadline = 0 }
             start = i + 1
+            search = start
         }
         if start > 0 { buf.consume(start) }
-        if buf.len() > 64 * 1024 * 1024 { fail operational(lost.clone()) }
+        if buf.len() >= MAX_REPLY_BYTES { fail operational(lost.clone()) }
     }
 }
 

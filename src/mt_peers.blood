@@ -52,6 +52,11 @@ priv fn tl_peer_id(o: TlObj) -> i64 {
     else { 0 }
 }
 
+pub fn TlObj.peer_id(o: TlObj, field: str) -> i64 {
+    let .Some(peer) = o.obj_view(field) else { return 0 }
+    tl_peer_id(peer)
+}
+
 priv fn write_input_peer(mut w: TlWriter, p: PeerInfo) {
     if p.self_user {
         w.u32(CT_INPUT_PEER_SELF)
@@ -111,7 +116,7 @@ priv fn write_offset_peer(mut w: TlWriter, c: MtClient, id: i64) {
 
 priv fn random_i64() -> i64 needs { std.sys.Random } fails { Problem } {
     let b = std.sys.Random.bytes(8) catch { _ => fail operational("random source failed") }
-    let r = TlReader.new(move b)
+    let r = TlReader.new(b)
     let v = r.i64()?
     if v == 0 { 1 } else { v }
 }
@@ -280,7 +285,7 @@ pub fn MtClient.open_dc_conn(mut c: MtClient, target_dc: i32, timeout_ns: u64) -
             let wi = TlWriter.new()
             wi.u32(FN_AUTH_IMPORT_AUTHORIZATION)
             wi.i64(exp.i64("id"))
-            wi.bytes(exp.bytes("bytes").view_of())
+            wi.bytes(exp.bytes_view("bytes"))
             let _ = dc_conn.invoke(wi.buf.view_of(), timeout_ns)?
         }
         if auth_res is .Err(e) {
@@ -308,7 +313,7 @@ pub fn MtClient.invoke_on_dc(mut c: MtClient, target_dc: i32, _media: bool, quer
     dc_conn.invoke(query, timeout_ns)?
 }
 
-pub fn MtClient.ingest_entities(mut c: MtClient, users: Vec<TlObj>, chats: Vec<TlObj>) {
+pub fn MtClient.ingest_entities(mut c: MtClient, users: Vec<view TlObj>, chats: Vec<view TlObj>) {
     for u in users {
         if u.bool("min") { continue }
         if peer_from_user(u) is .Some(p) {
@@ -325,9 +330,8 @@ pub fn MtClient.ingest_entities(mut c: MtClient, users: Vec<TlObj>, chats: Vec<T
 }
 
 pub fn MtClient.peer_name(c: MtClient, id: i64) -> str {
-    let p_opt: Option<PeerInfo> = try c.peers.get(id)
-    match p_opt {
-        .Some(p) => p.name,
+    match c.peers.get_view(id) {
+        .Some(p) => p.name.clone(),
         .None => ""
     }
 }
@@ -387,7 +391,7 @@ pub fn MtClient.resolve(mut c: MtClient, target: str, timeout_ns: u64) -> PeerIn
     w.str(name)
     let res = c.invoke(w.buf.view_of(), timeout_ns)?
     c.ingest_entities(res.objs("users"), res.objs("chats"))
-    let pid = tl_peer_id(res.obj("peer"))
+    let pid = res.peer_id("peer")
     let found: Option<PeerInfo> = try c.peers.get(pid)
     let .Some(p) = found else { fail operational("username $target not found") }
     p
@@ -458,7 +462,7 @@ priv fn tl_reactions_json(reac: TlObj) -> str {
     if reac.cid != CT_MESSAGE_REACTIONS { return "" }
     let items: Vec<str> = []
     for rc in reac.objs("results") {
-        let r = rc.obj("reaction")
+        let r = rc.obj_view("reaction") ?? continue
         if r.cid == CT_REACTION_EMOJI {
             let emoji = r.str("emoticon")
             let cnt = rc.i32("count")
@@ -473,7 +477,7 @@ priv fn tl_reactions_json(reac: TlObj) -> str {
     "[${std.text.join(items, ",")}]"
 }
 
-priv fn tl_buttons_json(markup: TlObj) -> (str, Vec<(str, Vec<u8>)>) {
+priv fn tl_buttons_json(markup: TlObj, collect_callbacks: bool = true) -> (str, Vec<(str, Vec<u8>)>) {
     let json_items: Vec<str> = []
     let callbacks: Vec<(str, Vec<u8>)> = []
     if !(markup.cid is CT_REPLY_INLINE_MARKUP | CT_REPLY_KEYBOARD_MARKUP) { return ("", []) }
@@ -482,7 +486,7 @@ priv fn tl_buttons_json(markup: TlObj) -> (str, Vec<(str, Vec<u8>)>) {
             let label = btn.str("text")
             let btype = btn.obj("type")
             let (kind, url) = if btype.cid == CT_INLINE_BUTTON_TYPE_CALLBACK {
-                callbacks.push((label.clone(), btype.bytes("data")))
+                if collect_callbacks { callbacks.push((label.clone(), btype.bytes("data"))) }
                 ("callback", "")
             } else if btype.cid == CT_INLINE_BUTTON_TYPE_URL {
                 ("url", btype.str("url"))
@@ -506,7 +510,7 @@ priv fn tl_buttons_json(markup: TlObj) -> (str, Vec<(str, Vec<u8>)>) {
 }
 
 priv fn tl_message_topic_reply(m: TlObj) -> (i32, i32) {
-    let rh = m.obj("reply_to")
+    let rh = m.obj_view("reply_to") ?? return (0i32, 0i32)
     if rh.cid != CT_MESSAGE_REPLY_HEADER { return (0i32, 0i32) }
     let reply_id = rh.i32("reply_to_msg_id")
     let top_id = rh.i32("reply_to_top_id")
@@ -517,8 +521,8 @@ priv fn tl_message_topic_reply(m: TlObj) -> (i32, i32) {
 
 priv fn tl_message_to_json(m: TlObj, c: MtClient) -> str {
     let id = m.i32("id")
-    let chat = tl_peer_id(m.obj("peer_id"))
-    let from = tl_peer_id(m.obj("from_id"))
+    let chat = m.peer_id("peer_id")
+    let from = m.peer_id("from_id")
     if from == 0 && is_user_id(chat) && !m.bool("out") { from = chat }
     let date = m.i32("date")
     let service = m.cid == CT_MESSAGE_SERVICE
@@ -529,9 +533,12 @@ priv fn tl_message_to_json(m: TlObj, c: MtClient) -> str {
     let (topic, reply_to) = tl_message_topic_reply(m)
     let chat_name = c.peer_name(chat)
     let from_name = c.peer_name(from)
-    let media_j = tl_media_json(m.obj("media"))
-    let reac_j = tl_reactions_json(m.obj("reactions"))
-    let (btns_j, _) = tl_buttons_json(m.obj("reply_markup"))
+    let media_j = if m.obj_view("media") is .Some(media) { tl_media_json(media) } else { "" }
+    let reac_j = if m.obj_view("reactions") is .Some(reactions) { tl_reactions_json(reactions) } else { "" }
+    let btns_j = if m.obj_view("reply_markup") is .Some(markup) {
+        let (buttons, _) = tl_buttons_json(markup, false)
+        buttons
+    } else { "" }
 
     let s = "{\"id\":$id"
     if chat != 0 { s.push(",\"chat\":$chat") }
@@ -592,10 +599,11 @@ pub fn MtClient.dispatch_updates(mut c: MtClient, batch: TlObj, mut bus: EventBu
     if batch.cid is CT_UPDATES | CT_UPDATES_COMBINED {
         c.ingest_entities(batch.objs("users"), batch.objs("chats"))
     }
-    let list: Vec<TlObj> = if batch.cid is CT_UPDATES | CT_UPDATES_COMBINED {
+    let list: Vec<view TlObj> = if batch.cid is CT_UPDATES | CT_UPDATES_COMBINED {
         batch.objs("updates")
     } else if batch.cid == CT_UPDATE_SHORT {
-        [batch.obj("update")]
+        let update = batch.obj_view("update") ?? return
+        [update]
     } else if batch.cid == CT_UPDATE_SHORT_MESSAGE {
         let id = batch.i32("id")
         let uid = batch.i64("user_id")
@@ -620,10 +628,10 @@ pub fn MtClient.dispatch_updates(mut c: MtClient, batch: TlObj, mut bus: EventBu
     for u in list {
         if u.cid is CT_UPDATE_NEW_MESSAGE | CT_UPDATE_NEW_CHANNEL_MESSAGE |
                     CT_UPDATE_EDIT_MESSAGE | CT_UPDATE_EDIT_CHANNEL_MESSAGE {
-            let m = u.obj("message")
+            let m = u.obj_view("message") ?? continue
             let edited = u.cid is CT_UPDATE_EDIT_MESSAGE | CT_UPDATE_EDIT_CHANNEL_MESSAGE
-            let chat = tl_peer_id(m.obj("peer_id"))
-            let from = tl_peer_id(m.obj("from_id"))
+            let chat = m.peer_id("peer_id")
+            let from = m.peer_id("from_id")
             if from == 0 && is_user_id(chat) && !m.bool("out") { from = chat }
             let (topic, reply_to) = tl_message_topic_reply(m)
             let jm = tl_message_to_json(m, c)
@@ -647,7 +655,7 @@ pub fn MtClient.dispatch_updates(mut c: MtClient, batch: TlObj, mut bus: EventBu
                 bus.publish(WireEvent { kind: "delete", chat, id: mid, json_msg: "{\"id\":$mid,\"chat\":$chat}" })
             }
         } else if u.cid == CT_UPDATE_MESSAGE_REACTIONS {
-            let chat = tl_peer_id(u.obj("peer"))
+            let chat = u.peer_id("peer")
             let mid = u.i32("msg_id")
             let top = u.i32("top_msg_id")
             let rj = tl_reactions_json(u.obj("reactions"))

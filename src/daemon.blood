@@ -21,23 +21,25 @@ priv struct WatchSub {
 }
 
 priv fn write_sock_line(fd: std.os.Fd, text: str) -> bool needs { std.os.Libc, std.sys.Clock } {
-    let b = std.bytes.of_str(text)
     let deadline = std.sys.Clock.now() + 5_000_000_000
-    (try fd_write_all(fd, b.view_of(), deadline)).is_ok()
+    (try fd_write_all(fd, text, deadline)).is_ok()
 }
 
 priv fn read_sock_line(fd: std.os.Fd, deadline_ns: u64) -> Vec<u8>
     needs { std.os.Libc, std.sys.Clock } fails { Problem } {
     let out: Vec<u8> = []
-    let tmp: [u8; 4096] = [0u8; 4096]
     loop {
         let now = std.sys.Clock.now()
         if deadline_ns != 0 && now >= deadline_ns { fail operational("invalid daemon request") }
-        let n = std.os.Libc.read(fd.borrow().raw_fd(), mut tmp) catch {
+        let old = out.len()
+        if old >= MAX_REQUEST_BYTES { fail operational("request too large for daemon") }
+        let n = out.read_from_fd_upto(fd, std.num.min(4096, MAX_REQUEST_BYTES - old)) catch {
             std.os.Errno { code } => {
                 if code == std.os.EINTR { continue }
                 if code == std.os.EAGAIN {
-                    let rem = std.num.clamp(((deadline_ns - now) / 1_000_000).to_i64(), 1, 500).to_i32()
+                    let rem = if deadline_ns == 0 { 500i32 } else {
+                        std.num.clamp(((deadline_ns - now) / 1_000_000).to_i64(), 1, 500).to_i32()
+                    }
                     let pb = std.os.poll_batch(fd.borrow().raw_fd(), 1i16)
                     let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), rem) catch { _ => 0i32 }
                     continue
@@ -45,12 +47,11 @@ priv fn read_sock_line(fd: std.os.Fd, deadline_ns: u64) -> Vec<u8>
                 fail operational("invalid daemon request")
             }
         }
-        if n <= 0 { fail operational("invalid daemon request") }
-        for i in 0..n.to_u64() {
-            let b = tmp[i]
-            out.push(b)
-            if b == '\n' { return out }
-            if out.len() > 256 * 1024 { fail operational("request too large for daemon") }
+        if n == 0 { fail operational("invalid daemon request") }
+        let end = std.bytes.find_byte(out, old, out.len(), '\n')
+        if end < out.len() {
+            out.truncate(end + 1)
+            return out
         }
     }
 }
@@ -155,8 +156,7 @@ priv fn daemon_serve(dir: str, profile: str, has_ready_fd: bool)
                                     let sender: i64 = if req.from.is_empty() { 0 } else { client.resolve(req.from, req.timeout_ns.to_u64())?.id }
                                     let cur_after = req.after
                                     if is_wait && cur_after == 0i32 {
-                                        let (_, hist) = mt_messages(mut client, p, "", "", .None, req.topic, 0i32, 0i32, 0i32, 0i32, 1i32, 5_000_000_000)?
-                                        if !hist.is_empty() { cur_after = hist[0].i32("id") }
+                                        cur_after = mt_latest_message_id(mut client, p, req.topic, 5_000_000_000)?
                                     }
                                     (p.id, sender, cur_after)
                                 }

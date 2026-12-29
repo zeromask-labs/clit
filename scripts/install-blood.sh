@@ -2,7 +2,7 @@
 # Install the pinned Blood toolchain for CI and release runners.
 set -eu
 
-BLOOD_VERSION=0.0.22
+BLOOD_VERSION=0.0.26
 BLOOD_TAG="v$BLOOD_VERSION"
 
 os=$(uname -s)
@@ -10,15 +10,15 @@ arch=$(uname -m)
 case "$os/$arch" in
     Darwin/arm64)
         asset="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
-        sha="c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4"
+        sha="d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
         ;;
     Linux/x86_64|Linux/amd64)
         asset="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
-        sha="f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b"
+        sha="48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
         ;;
     Linux/aarch64|Linux/arm64)
         asset="blood-${BLOOD_VERSION}-linux-arm64.tar.gz"
-        sha="2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468"
+        sha="5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"
         ;;
     *)
         echo "Unsupported host for Blood $BLOOD_VERSION: $os/$arch" >&2
@@ -46,8 +46,15 @@ if [ ! -x "$dest/blood" ]; then
     chmod +x "$dest/blood"
 fi
 
+if [ ! -s "$dest/std-store/sysroot.k2" ]; then
+    echo "Missing Blood standard library in $dest" >&2
+    exit 1
+fi
+version=$(BLOOD_TOOLCHAIN=local "$dest/blood" --version)
+case "$version" in
+    "blood $BLOOD_VERSION"|"blood $BLOOD_VERSION "*) printf '%s\n' "$version" ;;
+    *) echo "Expected Blood $BLOOD_VERSION in $dest, got $version" >&2; exit 1 ;;
+esac
 if [ -n "${GITHUB_PATH:-}" ]; then
     printf '%s\n' "$dest" >> "$GITHUB_PATH"
 fi
-export PATH="$dest:$PATH"
-blood --version
