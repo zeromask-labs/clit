@@ -129,7 +129,7 @@ clit stats import-tgstat @ClubNews --start-date 2025-01-01 --end-date 2025-12-31
 clit stats import-tgstat @ClubNews --metric subscribers --start-date 2024-01-01 --end-date 2024-12-31
 ```
 
-For an offline import, use a saved `group=day` JSON response from either endpoint. Plain JSON, gzip (`.gz`) and Brotli (`.br`) are supported. Live imports negotiate gzip and Brotli automatically. Both the transferred file and decoded JSON are limited to 8 MiB. The response has no channel identifier, so supply the correct signed Telegram ID. File mode infers the metric and never needs a token.
+For an offline import, use a saved `group=day` JSON response from either endpoint. Plain JSON, gzip (`.gz`) and Brotli (`.br`) are supported. Compression suffixes are case-insensitive. Live imports negotiate gzip and Brotli automatically. Both the transferred file and decoded JSON are limited to 8 MiB. The response has no channel identifier, so supply the correct signed Telegram ID. File mode infers the metric and never needs a token.
 
 ```json
 {"status":"ok","response":[{"period":"2025-01-01","participants_count":42}]}

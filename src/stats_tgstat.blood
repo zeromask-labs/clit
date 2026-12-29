@@ -92,7 +92,8 @@ priv fn read_tgstat_file(path: str) -> std.NonEmptyVec<DailyPoint> needs { std.s
     let raw = std.sys.Fs.read_regular_bounded(path, TGSTAT_MAX_BYTES) catch {
         _ => fail operational("cannot read TGStat response (maximum 8 MiB)")
     }
-    let encoding = if path.ends_with(".br") { "br" } else if path.ends_with(".gz") { "gzip" } else { "" }
+    let lower = std.text.ascii_lower_str(path)
+    let encoding = if lower.ends_with(".br") { "br" } else if lower.ends_with(".gz") { "gzip" } else { "" }
     let bytes = std.bytes.Bytes.new()
     decode_tgstat_body(mut bytes, move raw, encoding)?
     let source = std.json.Cursor.new(bytes)

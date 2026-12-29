@@ -7,7 +7,7 @@ namespace clit
 pub struct WireArchive {
     content: bool = false
     after: i32 = 0i32
-    @std.Json(rename: "IDs") ids: Vec<i32> = []
+    @std.Json(rename: "IDs") ids: Option<Vec<i32>> = .None
     @std.Json(rename: "MediaID") media_id: i64 = 0
     size: i64 = 0
     offset: i64 = 0
@@ -15,6 +15,8 @@ pub struct WireArchive {
 
 // Keep unknown fields forward-compatible. Known fields must match their
 // wire types and may only occur once, including nested archive options.
+// Go v3 sends "IDs":null for a nil slice. Only optional containers accept
+// null, so array elements still have to match their declared type.
 @derive(std.Json)
 @std.Json(rename_all: "PascalCase")
 pub struct WireReq {
@@ -67,7 +69,7 @@ pub struct WireReq {
     channel_about: str = ""
     channel_username: str = ""
     channel_signatures: str = ""
-    archive: WireArchive = WireArchive {}
+    archive: Option<WireArchive> = .None
     // Forums
     topic_color: str = ""
     topic_icon: str = ""
@@ -91,10 +93,10 @@ pub struct WireReq {
     max_date: str = ""
     search_type: str = ""
     // Media / Polls
-    album_files: Vec<str> = []
+    album_files: Option<Vec<str>> = .None
     media_spoiler: bool = false
-    poll_answers: Vec<str> = []
-    poll_choices: Vec<i64> = []
+    poll_answers: Option<Vec<str>> = .None
+    poll_choices: Option<Vec<i64>> = .None
     poll_multiple: bool = false
     poll_public: bool = false
     // Messaging
@@ -161,10 +163,10 @@ priv fn encode_raw_input_peer(o: TlObj, self_id: i64) -> (i64, Vec<u8>) {
     }
 }
 
-priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str, str)
+priv fn execute_v3_inner(move r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str, str)
     needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, Posix }
     fails { Problem } {
-    let op = r.op.clone()
+    let op = move r.op
     let tmo = r.timeout_ns.to_u64()
     let action = match op {
         "check" | "join" | "start" | "startgroup" | "send" | "press" => "",
@@ -316,8 +318,8 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
         },
         "media album" => {
             let p = c.resolve(r.target, tmo)?
-            let all_paths: Vec<str> = [r.file.clone()]
-            for f in r.album_files { all_paths.push(f.clone()) }
+            let all_paths: Vec<str> = [move r.file]
+            for f in move r.album_files.unwrap_or([]) { all_paths.push(move f) }
             let ids = mt_send_album(mut c, p, all_paths, r.text, r.media_spoiler, r.reply_to, r.topic, r.silent, tmo)?
             let id_s: Vec<str> = []
             for id in ids { id_s.push("$id") }
@@ -325,12 +327,12 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
         },
         "poll create" => {
             let p = c.resolve(r.target, tmo)?
-            let sent = mt_poll_create(mut c, p, r.text, r.poll_answers, r.poll_multiple, r.poll_public, r.reply_to, r.topic, r.silent, tmo)?
+            let sent = mt_poll_create(mut c, p, r.text, r.poll_answers ?? [], r.poll_multiple, r.poll_public, r.reply_to, r.topic, r.silent, tmo)?
             (action, "\"chat\":${p.id},\"sent\":$sent")
         },
         "poll vote" => {
             let p = c.resolve(r.target, tmo)?
-            mt_poll_vote(mut c, p, r.message, r.poll_choices, tmo)?
+            mt_poll_vote(mut c, p, r.message, r.poll_choices ?? [], tmo)?
             (action, "\"chat\":${p.id},\"message_id\":${r.message}")
         },
         "poll results" => {
@@ -599,22 +601,25 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
         },
         "stats posts" => {
             let p = c.resolve_channel(r.target, tmo)?
-            let pj = mt_archive_posts_json(mut c, p, r.archive.content, r.before, r.archive.after, r.archive.ids, r.limit, tmo)?
+            let archive = r.archive.unwrap_or(WireArchive {})
+            let pj = mt_archive_posts_json(mut c, p, archive.content, r.before, archive.after, archive.ids ?? [], r.limit, tmo)?
             (action, "\"chat\":${p.id},\"archive_page\":$pj")
         },
         "stats media" => {
             let p = c.resolve_channel(r.target, tmo)?
-            let n = mt_download_to_file(mut c, p, r.message, r.output, r.archive.media_id, tmo)?
+            let archive = r.archive.unwrap_or(WireArchive {})
+            let n = mt_download_to_file(mut c, p, r.message, r.output, archive.media_id, tmo)?
             (action, "\"chat\":${p.id},\"bytes\":$n")
         },
         "stats part" => {
             let p = c.resolve_channel(r.target, tmo)?
+            let archive = r.archive.unwrap_or(WireArchive {})
             let m = mt_get_raw_msg(mut c, p, r.message, tmo)?
             let (loc, dc_id, size, mid) = build_file_location(m)?
-            if mid != r.archive.media_id || size != r.archive.size { fail operational("media changed on post ${r.message}") }
-            if r.archive.offset < 0 || r.archive.offset >= size { fail operational("invalid download range") }
-            let want = std.num.min(ARCHIVE_PART_SIZE, size - r.archive.offset)
-            let part = mt_download_range(mut c, loc.view_of(), dc_id, r.archive.offset, want, tmo)?
+            if mid != archive.media_id || size != archive.size { fail operational("media changed on post ${r.message}") }
+            if archive.offset < 0 || archive.offset >= size { fail operational("invalid download range") }
+            let want = std.num.min(ARCHIVE_PART_SIZE, size - archive.offset)
+            let part = mt_download_range(mut c, loc.view_of(), dc_id, archive.offset, want, tmo)?
             let b64 = std.enc.base64_str(part.view_of(), std.enc.Base64.Standard)
             (action, "\"chat\":${p.id},\"archive_part\":${std.json.encode(b64)}")
         },
@@ -1336,10 +1341,10 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
     }
 }
 
-priv fn execute_v3(r: WireReq, mut c: MtClient, mut bus: EventBus) -> str
+priv fn execute_v3(move r: WireReq, mut c: MtClient, mut bus: EventBus) -> str
     needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, Posix } {
     let t0 = std.sys.Clock.now()
-    let res: Result<(str, str), Problem> = try execute_v3_inner(r, mut c, mut bus)
+    let res: Result<(str, str), Problem> = try execute_v3_inner(move r, mut c, mut bus)
     let ms = (std.sys.Clock.now() - t0) / 1_000_000
     match res {
         .Ok((act, fields)) => ok_json(act, fields, ms),

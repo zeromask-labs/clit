@@ -12,9 +12,13 @@ clit media album @ExampleTeam --topic 7 --file ./before.jpg --file ./after.png \
 clit media photo @ExampleTeam --reply-to 81 --file ./answer.png --media-spoiler --dry-run
 ```
 
-- **Photos** accept JPEG, PNG, TIFF and TGA 2.0 files. clit uploads JPEG and PNG unchanged. It converts the first image of a TIFF or a TGA with a Truevision footer to 8-bit RGBA PNG locally. Both the input and the converted PNG must fit within 10 MiB each. Width plus height may be at most 10,000 pixels, with an aspect ratio up to 20:1 in either direction. Telegram can recompress photos. Use `clit send me --file ./original.png` to send a document.
+- **Photos** accept JPEG, PNG, TIFF and TGA 2.0 files. Both the input and any converted PNG must fit within 10 MiB each. Width plus height may be at most 10,000 pixels, with an aspect ratio up to 20:1 in either direction.
 - **Voice notes** accept a single mono or stereo Ogg Opus stream up to 50 MiB and 24 hours. clit verifies page checksums and calculates duration in whole seconds, rounded up. It sends a native voice note without transcoding, decoding the audio or generating a waveform. Convert other formats to Ogg Opus first.
 - **Albums** take 2–10 photos. Repeat `--file` in display order. All files are checked before any upload. The caption goes on the first photo. `--media-spoiler` hides every photo until opened. Mixed media albums and per-item captions are unsupported.
+
+For single photos and albums, clit uploads JPEG and PNG unchanged. It converts the first image of a TIFF or a TGA with a Truevision footer to an 8-bit PNG locally. Telegram can recompress photos. Use `clit send me --file ./original.png` to send a document.
+
+For TIFF, clit rotates or mirrors the pixels according to the first image’s Orientation tag. It supports all eight values. A missing tag leaves the pixels in storage order. An invalid Orientation tag rejects the photo.
 
 Use a nonempty regular file for each upload. Relative paths start at the calling directory. Files are held in memory during validation. A caption is optional and can contain up to 1,024 characters. Use `--text` or `--stdin` for literal text. Standard input preserves newlines and takes no file bytes.
 
