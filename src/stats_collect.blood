@@ -74,12 +74,12 @@ priv fn daemon_call_json(dir: str, profile: str, wire_json: str, timeout_ns: i64
             _ => fail operational(LOST.clone())
         }
         if n == 0 { fail operational(LOST.clone()) }
-        for i in old..buf.len() {
-            if buf.byte(i) == '\n' {
-                return buf.view_of()[0..i + 1].to_str() catch { _ => fail operational(LOST.clone()) }
-            }
+        let end = std.bytes.find_byte(buf, old, buf.len(), '\n')
+        if end >= MAX_REPLY_BYTES { fail operational(LOST.clone()) }
+        if end < buf.len() {
+            buf.truncate(end + 1)
+            return buf.into_str() catch { _ => fail operational(LOST.clone()) }
         }
-        if buf.len() > 64 * 1024 * 1024 { fail operational(LOST.clone()) }
     }
 }
 
@@ -261,7 +261,7 @@ priv fn download_stats_transfer(
         fail operational(move err)
     }
     let part_b64 = c.str_or("archive_part", "") catch { _ => "" }
-    let part_bytes = std.enc.base64_decode_vec(std.bytes.of_str(part_b64).view_of(), std.enc.Base64.Standard) catch {
+    let part_bytes = std.enc.base64_decode_vec(part_b64, std.enc.Base64.Standard) catch {
         _ => fail operational("incomplete archive range")
     }
     let want = std.num.min(ARCHIVE_PART_SIZE, f.size - f.received)

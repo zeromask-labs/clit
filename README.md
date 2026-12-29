@@ -132,12 +132,42 @@ Build and test from the repository root with Blood 0.0.26 and Clang 16+.
 
 ```sh
 blood pkg fetch
-blood check
-blood test --release
-blood build -o bin/clit
+blood --frozen check
+blood --frozen test --release
+blood --frozen build -o bin/clit
 ```
 
-### Benchmarks (Full Blood vs Go)
+### Blood 0.0.26 performance
+
+These offline medians compare `b0b301f` on Blood 0.0.22 with the updated code on 0.0.26 on an Apple M4 running macOS 27.3 arm64. They include both compiler and application changes. Telegram network latency is outside the measurement.
+
+| Fresh CLI process | Before | After | Peak RSS before | Peak RSS after |
+| --- | ---: | ---: | ---: | ---: |
+| TGStat import into SQLite, 3,650 existing days | 38.402 ms | 15.585 ms | 10.55 MiB | 8.83 MiB |
+| `stats list` | 1.960 ms | 1.878 ms | 7.86 MiB | 6.20 MiB |
+| `history`, 100 messages of 4,000 bytes over a local socket | 1.847 ms | 1.805 ms | 3.84 MiB | 3.58 MiB |
+| `history`, 10 short messages over a local socket | 1.434 ms | 1.444 ms | 3.48 MiB | 3.22 MiB |
+| `--version` | 1.324 ms | 1.349 ms | 2.77 MiB | 2.64 MiB |
+
+The CLI harness alternates the binaries for 100 runs after 10 warmups. It checks matching output, allowing the expanded photo help, and verifies all 3,650 daily values in a fresh database for each binary. The timed imports update existing rows. The executable went from 8.54 to 8.45 MiB.
+
+For a smaller local binary, use `blood --frozen build --opt s -o bin/clit-small`. In a separate 60-run comparison this reduced the binary to 6.90 MiB and increased median import time from 15.31 to 16.49 ms. Release builds keep the faster default.
+
+| Isolated operation, 15 samples at `-O3` | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Parse a daemon request with 4,000 bytes of text | 7.955 µs | 0.571 µs | 13.93× |
+| Decode 100 TL messages and read their IDs | 410.255 µs | 166.246 µs | 2.47× |
+| Encode and decode a 512 KiB TL byte string | 271.990 µs | 15.864 µs | 17.15× |
+| Parse 3,650 TGStat daily points | 7.748 ms | 0.461 ms | 16.81× |
+
+To repeat the comparison, save a 0.0.22 build of `b0b301f` as `bin/clit-v22` and build the current CLI as above. The native benchmarks in [src/bench.blood](src/bench.blood) prepare inputs outside the timer. The older build used the same fixtures with owned TL buffers and its string-based TGStat parser.
+
+```sh
+python3 scripts/bench-blood.py --baseline bin/clit-v22 --candidate bin/clit --runs 100 --warmup 10
+blood --frozen bench --samples 15 --warmup-ms 200 --min-ms 120
+```
+
+### Historical benchmarks (Full Blood vs Go)
 
 Apple M4, macOS 27.3 arm64, Blood 0.0.22 vs Go 1.27.5 (`CGO_ENABLED=0 -ldflags="-s -w"`), 100 runs + 10 warmups via `scripts/bench-blood.py`.
 

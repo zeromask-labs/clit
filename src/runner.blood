@@ -2,8 +2,23 @@ namespace clit
 
 // Daemon v3 request parser and dispatcher covering all 134 clit commands + archive ops.
 
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct WireArchive {
+    content: bool = false
+    after: i32 = 0i32
+    @std.Json(rename: "IDs") ids: Vec<i32> = []
+    @std.Json(rename: "MediaID") media_id: i64 = 0
+    size: i64 = 0
+    offset: i64 = 0
+}
+
+// Keep unknown fields forward-compatible. Known fields must match their
+// wire types and may only occur once, including nested archive options.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
 pub struct WireReq {
-    op: str = ""
+    op: str
     target: str = ""
     group: str = ""
     payload: str = ""
@@ -18,7 +33,7 @@ pub struct WireReq {
     dry_run: bool = false
     debug: bool = false
     limit: i32 = 10i32
-    timeout_ns: i64 = 10_000_000_000
+    @std.Json(rename: "Timeout") timeout_ns: i64 = 10_000_000_000
     query: str = ""
     from: str = ""
     to: str = ""
@@ -52,12 +67,7 @@ pub struct WireReq {
     channel_about: str = ""
     channel_username: str = ""
     channel_signatures: str = ""
-    archive_content: bool = false
-    archive_after: i32 = 0i32
-    archive_ids: Vec<i32> = []
-    archive_media_id: i64 = 0
-    archive_size: i64 = 0
-    archive_offset: i64 = 0
+    archive: WireArchive = WireArchive {}
     // Forums
     topic_color: str = ""
     topic_icon: str = ""
@@ -92,137 +102,14 @@ pub struct WireReq {
     schedule: str = ""
     messages: str = ""
     // Platform
-    story_id: i32 = 0i32
-    call_id: str = ""
+    @std.Json(rename: "StoryID") story_id: i32 = 0i32
+    @std.Json(rename: "CallID") call_id: str = ""
     call_missed: bool = false
     stars_direction: str = ""
 }
 
-priv fn parse_str_array(c: std.json.Cursor, key: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let f_opt: Option<std.json.Cursor> = try c.field(key)
-    if f_opt is .Some(fc) {
-        let cur = fc
-        loop {
-            let el = cur.next_elem() catch { _ => break }
-            let .Some(it) = el else { break }
-            let s = it.as_str() catch { _ => continue }
-            out.push(move s)
-        }
-    }
-    out
-}
-
-priv fn parse_i64_array(c: std.json.Cursor, key: str) -> Vec<i64> {
-    let out: Vec<i64> = []
-    let f_opt: Option<std.json.Cursor> = try c.field(key)
-    if f_opt is .Some(fc) {
-        let cur = fc
-        loop {
-            let el = cur.next_elem() catch { _ => break }
-            let .Some(it) = el else { break }
-            let n = it.as_i64() catch { _ => continue }
-            out.push(n)
-        }
-    }
-    out
-}
-
 priv fn parse_wire_req(line: [u8]) -> WireReq fails { Problem } {
-    let src = std.json.Cursor.new(line)
-    let .Some(c) = (src.next_doc() catch { _ => fail operational("invalid daemon request") }) else {
-        fail operational("invalid daemon request")
-    }
-    let r = WireReq {
-        op: c.str_or("Op", "") catch { _ => "" },
-        target: c.str_or("Target", "") catch { _ => "" },
-        group: c.str_or("Group", "") catch { _ => "" },
-        payload: c.str_or("Payload", "") catch { _ => "" },
-        text: c.str_or("Text", "") catch { _ => "" },
-        button: c.str_or("Button", "") catch { _ => "" },
-        message: (c.i64_or("Message", 0) catch { _ => 0 }).to_i32(),
-        topic: (c.i64_or("Topic", 0) catch { _ => 0 }).to_i32(),
-        expect: c.str_or("Expect", "") catch { _ => "" },
-        fresh: c.bool_or("Fresh", false) catch { _ => false },
-        changes: c.bool_or("Changes", false) catch { _ => false },
-        no_wait: c.bool_or("NoWait", false) catch { _ => false },
-        dry_run: c.bool_or("DryRun", false) catch { _ => false },
-        debug: c.bool_or("Debug", false) catch { _ => false },
-        limit: (c.i64_or("Limit", 10) catch { _ => 10 }).to_i32(),
-        timeout_ns: c.i64_or("Timeout", 10_000_000_000) catch { _ => 10_000_000_000 },
-        query: c.str_or("Query", "") catch { _ => "" },
-        from: c.str_or("From", "") catch { _ => "" },
-        to: c.str_or("To", "") catch { _ => "" },
-        user: c.str_or("User", "") catch { _ => "" },
-        title: c.str_or("Title", "") catch { _ => "" },
-        cursor: c.str_or("Cursor", "") catch { _ => "" },
-        before: (c.i64_or("Before", 0) catch { _ => 0 }).to_i32(),
-        after: (c.i64_or("After", 0) catch { _ => 0 }).to_i32(),
-        offset: (c.i64_or("Offset", 0) catch { _ => 0 }).to_i32(),
-        reply_to: (c.i64_or("ReplyTo", 0) catch { _ => 0 }).to_i32(),
-        unread: c.bool_or("Unread", false) catch { _ => false },
-        archived: c.bool_or("Archived", false) catch { _ => false },
-        emoji: c.str_or("Emoji", "") catch { _ => "" },
-        file: c.str_or("File", "") catch { _ => "" },
-        output: c.str_or("Output", "") catch { _ => "" },
-        silent: c.bool_or("Silent", false) catch { _ => false },
-        no_preview: c.bool_or("NoPreview", false) catch { _ => false },
-        remove: c.bool_or("Remove", false) catch { _ => false },
-        confirm: c.bool_or("Confirm", false) catch { _ => false },
-        revoke: c.bool_or("Revoke", false) catch { _ => false },
-        account_first_name: c.str_or("AccountFirstName", "") catch { _ => "" },
-        account_last_name: c.str_or("AccountLastName", "") catch { _ => "" },
-        about: c.str_or("About", "") catch { _ => "" },
-        account_clear_last_name: c.bool_or("AccountClearLastName", false) catch { _ => false },
-        account_clear_about: c.bool_or("AccountClearAbout", false) catch { _ => false },
-        username: c.str_or("Username", "") catch { _ => "" },
-        privacy_key: c.str_or("PrivacyKey", "") catch { _ => "" },
-        privacy_rule: c.str_or("PrivacyRule", "") catch { _ => "" },
-        channel_about: c.str_or("ChannelAbout", "") catch { _ => "" },
-        channel_username: c.str_or("ChannelUsername", "") catch { _ => "" },
-        channel_signatures: c.str_or("ChannelSignatures", "") catch { _ => "" },
-        topic_color: c.str_or("TopicColor", "") catch { _ => "" },
-        topic_icon: c.str_or("TopicIcon", "") catch { _ => "" },
-        group_filter: c.str_or("GroupFilter", "") catch { _ => "" },
-        rights: c.str_or("Rights", "") catch { _ => "" },
-        until: (c.i64_or("Until", 0) catch { _ => 0 }).to_i32(),
-        invite_link: c.str_or("InviteLink", "") catch { _ => "" },
-        invite_approval: c.str_or("InviteApproval", "") catch { _ => "" },
-        invite_limit: (c.i64_or("InviteLimit", 0) catch { _ => 0 }).to_i32(),
-        invite_revoked: c.bool_or("InviteRevoked", false) catch { _ => false },
-        folder: (c.i64_or("Folder", 0) catch { _ => 0 }).to_i32(),
-        folder_types: c.str_or("FolderTypes", "") catch { _ => "" },
-        folder_skip: c.str_or("FolderSkip", "") catch { _ => "" },
-        folder_include: c.str_or("FolderInclude", "") catch { _ => "" },
-        folder_exclude: c.str_or("FolderExclude", "") catch { _ => "" },
-        folder_remove: c.str_or("FolderRemove", "") catch { _ => "" },
-        filter: c.str_or("Filter", "") catch { _ => "" },
-        min_date: c.str_or("MinDate", "") catch { _ => "" },
-        max_date: c.str_or("MaxDate", "") catch { _ => "" },
-        search_type: c.str_or("SearchType", "") catch { _ => "" },
-        album_files: parse_str_array(c, "AlbumFiles"),
-        media_spoiler: c.bool_or("MediaSpoiler", false) catch { _ => false },
-        poll_answers: parse_str_array(c, "PollAnswers"),
-        poll_choices: parse_i64_array(c, "PollChoices"),
-        poll_multiple: c.bool_or("PollMultiple", false) catch { _ => false },
-        poll_public: c.bool_or("PollPublic", false) catch { _ => false },
-        format: c.str_or("Format", "") catch { _ => "" },
-        schedule: c.str_or("Schedule", "") catch { _ => "" },
-        messages: c.str_or("Messages", "") catch { _ => "" },
-        story_id: (c.i64_or("StoryID", 0) catch { _ => 0 }).to_i32(),
-        call_id: c.str_or("CallID", "") catch { _ => "" },
-        call_missed: c.bool_or("CallMissed", false) catch { _ => false },
-        stars_direction: c.str_or("StarsDirection", "") catch { _ => "" },
-    }
-    let a_opt: Option<std.json.Cursor> = try c.field("Archive")
-    if a_opt is .Some(ac) {
-        r.archive_content = ac.bool_or("Content", false) catch { _ => false }
-        r.archive_after = (ac.i64_or("After", 0) catch { _ => 0 }).to_i32()
-        for v in parse_i64_array(ac, "IDs") { r.archive_ids.push(v.to_i32()) }
-        r.archive_media_id = ac.i64_or("MediaID", 0) catch { _ => 0 }
-        r.archive_size = ac.i64_or("Size", 0) catch { _ => 0 }
-        r.archive_offset = ac.i64_or("Offset", 0) catch { _ => 0 }
-    }
+    let r = std.json.decode_bytes<WireReq>(line) catch { _ => fail operational("invalid daemon request") }
     if r.timeout_ns <= 0 { r.timeout_ns = 10_000_000_000 }
     r
 }
@@ -327,7 +214,8 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
             let fp: Option<PeerInfo> = if r.from.is_empty() { .None } else { .Some(c.resolve(r.from, tmo)?) }
             let min_d = if r.min_date.is_empty() { 0i32 } else { timestamp(r.min_date).to_i32() }
             let max_d = if r.max_date.is_empty() { 0i32 } else { timestamp(r.max_date).to_i32() }
-            let (ms, _) = mt_messages(mut c, p, r.query, r.filter, fp, r.topic, r.before, r.after, min_d, max_d, r.limit, tmo)?
+            let page = mt_message_page(mut c, p, r.query, r.filter, fp, r.topic, r.before, r.after, min_d, max_d, r.limit, tmo)?
+            let ms = tl_message_page_json(page, c)
             (action, "\"chat\":${p.id},\"messages\":$ms")
         },
         "wait" => {
@@ -382,8 +270,7 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
             let p = c.resolve(r.target, tmo)?
             let mid = r.message
             if mid == 0i32 {
-                let (_, hist) = mt_messages(mut c, p, "", "", .None, 0i32, 0i32, 0i32, 0i32, 0i32, 1i32, tmo)?
-                if !hist.is_empty() { mid = hist[0].i32("id") }
+                mid = mt_latest_message_id(mut c, p, 0i32, tmo)?
             }
             if mid > 0i32 { mt_read_history(mut c, p, mid, tmo)? }
             (action, "\"chat\":${p.id},\"message_id\":$mid")
@@ -712,21 +599,22 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
         },
         "stats posts" => {
             let p = c.resolve_channel(r.target, tmo)?
-            let pj = mt_archive_posts_json(mut c, p, r.archive_content, r.before, r.archive_after, r.archive_ids, r.limit, tmo)?
+            let pj = mt_archive_posts_json(mut c, p, r.archive.content, r.before, r.archive.after, r.archive.ids, r.limit, tmo)?
             (action, "\"chat\":${p.id},\"archive_page\":$pj")
         },
         "stats media" => {
             let p = c.resolve_channel(r.target, tmo)?
-            let n = mt_download_to_file(mut c, p, r.message, r.output, r.archive_media_id, tmo)?
+            let n = mt_download_to_file(mut c, p, r.message, r.output, r.archive.media_id, tmo)?
             (action, "\"chat\":${p.id},\"bytes\":$n")
         },
         "stats part" => {
             let p = c.resolve_channel(r.target, tmo)?
             let m = mt_get_raw_msg(mut c, p, r.message, tmo)?
             let (loc, dc_id, size, mid) = build_file_location(m)?
-            if mid != r.archive_media_id || size != r.archive_size { fail operational("media changed on post ${r.message}") }
-            let want = std.num.min(ARCHIVE_PART_SIZE, size - r.archive_offset)
-            let part = mt_download_range(mut c, loc.view_of(), dc_id, r.archive_offset, want, tmo)?
+            if mid != r.archive.media_id || size != r.archive.size { fail operational("media changed on post ${r.message}") }
+            if r.archive.offset < 0 || r.archive.offset >= size { fail operational("invalid download range") }
+            let want = std.num.min(ARCHIVE_PART_SIZE, size - r.archive.offset)
+            let part = mt_download_range(mut c, loc.view_of(), dc_id, r.archive.offset, want, tmo)?
             let b64 = std.enc.base64_str(part.view_of(), std.enc.Base64.Standard)
             (action, "\"chat\":${p.id},\"archive_part\":${std.json.encode(b64)}")
         },
@@ -892,8 +780,10 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
                     }
                     return (action, "\"chat\":${ch.id},\"peers\":[${std.text.join(items, ",")}]")
                 }
-                for pt in res.obj("full_chat").obj("participants").objs("participants") {
-                    items.push(participant_json(pt, c))
+                if res.obj_view("full_chat") is .Some(chat) {
+                    if chat.obj_view("participants") is .Some(members) {
+                        for pt in members.objs("participants") { items.push(participant_json(pt, c)) }
+                    }
                 }
                 (action, "\"chat\":${ch.id},\"members\":[${std.text.join(items, ",")}]")
             }
@@ -1108,9 +998,9 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
                         color = f.i32("color")
                         fflags = fflags | (1u32 << 27u32)
                     }
-                    pinned_raw = f.objs("pinned_peers")
-                    inc_raw = f.objs("include_peers")
-                    exc_raw = f.objs("exclude_peers")
+                    pinned_raw = f.owned_objs("pinned_peers")
+                    inc_raw = f.owned_objs("include_peers")
+                    exc_raw = f.owned_objs("exclude_peers")
                     break
                 }
                 if !found { fail operational("folder $fid not found") }
@@ -1240,7 +1130,9 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
                 w.i32(r.limit)
             }
             let res = c.invoke(w.buf.view_of(), tmo)?
-            let list = if op == "story list" { res.obj("stories").objs("stories") } else { res.objs("stories") }
+            let list = if op == "story list" {
+                if res.obj_view("stories") is .Some(stories) { stories.objs("stories") } else { [] }
+            } else { res.objs("stories") }
             let items: Vec<str> = []
             for st in list {
                 if st.cid is CT_STORY_ITEM | CT_STORY_ITEM_SKIPPED { items.push(story_json(st)) }
@@ -1321,7 +1213,7 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
                     _ => ""
                 }
                 if r.call_missed && rsn != "missed" { continue }
-                let cid = tl_peer_id(m.obj("peer_id"))
+                let cid = m.peer_id("peer_id")
                 let s = "{\"message_id\":${m.i32("id")},\"chat\":$cid,\"date\":${m.i32("date")},\"out\":${m.bool("out")},\"video\":${act.bool("video")}"
                 if act.i32("duration") > 0i32 { s.push(",\"duration\":${act.i32("duration")}") }
                 if !rsn.is_empty() { s.push(",\"reason\":${std.json.encode(rsn)}") }
@@ -1370,7 +1262,7 @@ priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str
                 c.ingest_entities(pres.objs("users"), pres.objs("chats"))
                 let items: Vec<str> = []
                 for pt in pres.objs("participants") {
-                    let pid = tl_peer_id(pt.obj("peer"))
+                    let pid = pt.peer_id("peer")
                     let nm = c.peer_name(pid)
                     let s = "{\"peer\":$pid"
                     if !nm.is_empty() { s.push(",\"name\":${std.json.encode(nm)}") }

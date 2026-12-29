@@ -1,0 +1,71 @@
+namespace clit
+
+// Offline workloads. Build the inputs before starting the timer.
+pub fn bench_media_part(mut b: std.perf.Bencher) -> u64 {
+    let part = Vec.filled(512 * 1024, 0xabu8)
+    b.set_bytes_per_iter(part.len())
+    let sum: u64 = 0
+    while b.step() {
+        let w = TlWriter.new()
+        w.bytes(part.view_of())
+        let r = TlReader.new(w.buf)
+        let bytes = r.bytes() catch { Problem { .. } => { assert false; return 0 } }
+        sum += bytes.len() + bytes[0].to_u64()
+    }
+    sum
+}
+
+pub fn bench_history_page(mut b: std.perf.Bencher) -> u64 {
+    let page = TlWriter.new()
+    page.vec_hdr(100)
+    for i in 1..101 {
+        page.u32(CT_MESSAGE)
+        page.u32(0u32)
+        page.u32(0u32)
+        page.i32(i.to_i32())
+        page.u32(CT_PEER_CHANNEL)
+        page.i64(123)
+        page.i32(1_700_000_000i32)
+        page.str("A synthetic Telegram message with enough text to require a heap allocation.")
+    }
+    b.set_bytes_per_iter(page.buf.len())
+    let sum: u64 = 0
+    while b.step() {
+        let decoded = tl_decode(page.buf) catch { Problem { .. } => { assert false; return 0 } }
+        for msg in decoded.objs("items") { sum += msg.i32("id").to_u64() }
+    }
+    sum
+}
+
+pub fn bench_tgstat_daily(mut b: std.perf.Bencher) -> u64 {
+    let text = "{\"status\":\"ok\",\"response\":["
+    for i in 0..3650 {
+        if i > 0 { text.push(",") }
+        let date = std.time.format_rfc3339(std.time.Timestamp { ns: i.to_i64() * 86_400_000_000_000 })
+        let day = date[0..10].clone()
+        text.push("{\"period\":\"$day\",\"views_count\":$i}")
+    }
+    text.push("]}")
+    b.set_bytes_per_iter(text.len())
+    let sum: u64 = 0
+    while b.step() {
+        let source = std.json.Cursor.new(text)
+        let resp = tgstat_check_envelope(mut source) catch { Problem { .. } => { assert false; return 0 } }
+        let points = tgstat_parse_points(mut resp, "", "", "") catch { Problem { .. } => { assert false; return 0 } }
+        sum += points.len()
+    }
+    sum
+}
+
+pub fn bench_daemon_request(mut b: std.perf.Bencher) -> u64 {
+    let text = ""
+    for _ in 0..400 { text.push("synthetic ") }
+    let request = "{\"Op\":\"v3/message send\",\"Target\":\"me\",\"Timeout\":10000000000,\"Limit\":10,\"Text\":\"$text\",\"Silent\":true}"
+    b.set_bytes_per_iter(request.len())
+    let sum: u64 = 0
+    while b.step() {
+        let req = parse_wire_req(request) catch { Problem { .. } => { assert false; return 0 } }
+        sum += req.text.len()
+    }
+    sum
+}

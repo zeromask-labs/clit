@@ -422,26 +422,40 @@ pub fn StatsStore.untrack(mut s: StatsStore, target: str) -> StatsTracking needs
     t
 }
 
-pub fn StatsStore.save_tgstat(mut s: StatsStore, chat: i64, points: Vec<DailyPoint>, saved_at: i64)
+// Keep each statement small and share the first three parameters across
+// all rows. The caller owns the transaction across batch boundaries.
+priv fn save_daily_points(mut db: bsqlite.Database, chat: i64, source: str, points: [DailyPoint], saved_at: i64)
     needs { std.sys.Fs } fails { Problem } {
-    if chat == 0 || points.is_empty() { fail operational("no TGStat daily data to import") }
-    let _ = s.db.exec("BEGIN;") catch { _ => fail operational("cannot begin transaction") }
-    for p in points {
-        let params: Vec<bsqlite.OwnedVal> = [
-            bsqlite.OwnedVal.Int(chat),
-            bsqlite.OwnedVal.text("tgstat"),
-            bsqlite.OwnedVal.text(p.graph),
-            bsqlite.OwnedVal.text(p.series),
-            bsqlite.OwnedVal.text(p.day),
-            bsqlite.OwnedVal.Real(p.value),
-            bsqlite.OwnedVal.Int(saved_at),
-        ]
-        let _ = s.db.exec_params(
-            "INSERT INTO daily_stats(chat_id,source,graph,series,day,value,saved_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id,source,graph,series,day) DO UPDATE SET value=excluded.value, saved_at=excluded.saved_at WHERE excluded.saved_at >= daily_stats.saved_at;",
-            params.view_of()
-        ) catch {
-            _ => { let _: Option<bsqlite.Outcome> = try s.db.exec("ROLLBACK;"); fail operational("cannot save TGStat data") }
+    let start: u64 = 0
+    while start < points.len {
+        let end = std.num.min(start + 64, points.len)
+        let sql = "INSERT INTO daily_stats(chat_id,source,saved_at,graph,series,day,value) VALUES "
+        let params: Vec<bsqlite.OwnedVal> = Vec.with_capacity(3 + 4 * (end - start))
+        params.push(.Int(chat))
+        params.push(bsqlite.OwnedVal.text(source))
+        params.push(.Int(saved_at))
+        for i in start..end {
+            if i > start { sql.push(",") }
+            sql.push("(?1,?2,?3,?,?,?,?)")
+            let p = points[i]
+            params.push(bsqlite.OwnedVal.text(p.graph))
+            params.push(bsqlite.OwnedVal.text(p.series))
+            params.push(bsqlite.OwnedVal.text(p.day))
+            params.push(.Real(p.value))
         }
+        sql.push(" ON CONFLICT(chat_id,source,graph,series,day) DO UPDATE SET value=excluded.value, saved_at=excluded.saved_at WHERE excluded.saved_at >= daily_stats.saved_at;")
+        let _ = db.exec_params(sql, params.view_of()) catch { _ => fail operational("cannot save daily stats") }
+        start = end
+    }
+}
+
+pub fn StatsStore.save_tgstat(mut s: StatsStore, chat: i64, points: std.NonEmptyVec<DailyPoint>, saved_at: i64)
+    needs { std.sys.Fs } fails { Problem } {
+    if chat == 0 { fail operational("no TGStat daily data to import") }
+    let _ = s.db.exec("BEGIN;") catch { _ => fail operational("cannot begin transaction") }
+    errdefer { let _: Option<bsqlite.Outcome> = try s.db.exec("ROLLBACK;") }
+    save_daily_points(mut s.db, chat, "tgstat", points.as_slice(), saved_at) catch {
+        Problem { .. } => fail operational("cannot save TGStat data")
     }
     let _ = s.db.exec("COMMIT;") catch { _ => fail operational("cannot commit TGStat data") }
 }
@@ -477,21 +491,7 @@ pub fn StatsStore.save_report_in_tx(
             params.view_of()
         ) catch { _ => fail operational("cannot save period stats") }
     }
-    for d in daily {
-        let params: Vec<bsqlite.OwnedVal> = [
-            bsqlite.OwnedVal.Int(chat),
-            bsqlite.OwnedVal.text("telegram"),
-            bsqlite.OwnedVal.text(d.graph),
-            bsqlite.OwnedVal.text(d.series),
-            bsqlite.OwnedVal.text(d.day),
-            bsqlite.OwnedVal.Real(d.value),
-            bsqlite.OwnedVal.Int(saved_at),
-        ]
-        let _ = s.db.exec_params(
-            "INSERT INTO daily_stats(chat_id,source,graph,series,day,value,saved_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id,source,graph,series,day) DO UPDATE SET value=excluded.value, saved_at=excluded.saved_at WHERE excluded.saved_at >= daily_stats.saved_at;",
-            params.view_of()
-        ) catch { _ => fail operational("cannot save daily stats") }
-    }
+    save_daily_points(mut s.db, chat, "telegram", daily.view_of(), saved_at)?
     for p in posts {
         let params: Vec<bsqlite.OwnedVal> = [
             bsqlite.OwnedVal.Int(chat),
@@ -846,5 +846,27 @@ test "bsqlite v1-v3 schema, triggers, tracking, post versioning, and media check
         assert !s.has_pending(-1001234567890)?
         let disc = s.discarded_parts()?
         assert disc.len() == 1 && disc[0].1 == "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    }
+}
+
+test "daily stats batch across statements, reject stale writes and roll back all batches on failure" {
+    provide { std.sys.Host, std.os.Libc, Posix } {
+        let dir = std.r#test.TempDir.with_prefix("clit-daily-")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let s = StatsStore.open("${dir.path()}/stats.sqlite", false)?
+        defer StatsStore.close(move s)
+        let points = std.NonEmptyVec.one(DailyPoint { graph: "views", series: "daily", day: "2026-01-01", value: 1.0 })
+        for i in 2..66 {
+            points.push(DailyPoint { graph: "views", series: "series-$i", day: "2026-01-01", value: i.to_f64() })
+        }
+        s.save_tgstat(-123, points, 50)?
+        s.save_tgstat(-123, points, 40)?
+        let rows = s.db.query("SELECT count(*), min(saved_at), CAST(sum(value) AS INTEGER) FROM daily_stats;")?
+        assert cell_i64(rows, 0, 0) == 65 && cell_i64(rows, 0, 1) == 50 && cell_i64(rows, 0, 2) == 2145
+
+        let _ = s.db.exec("CREATE TRIGGER reject_tail BEFORE INSERT ON daily_stats WHEN NEW.series='series-65' BEGIN SELECT RAISE(ABORT, 'rejected'); END;")?
+        assert (try s.save_tgstat(-456, points, 60)).is_err()
+        let after = s.db.query("SELECT count(*) FROM daily_stats WHERE chat_id=-456;")?
+        assert cell_i64(after, 0, 0) == 0
     }
 }

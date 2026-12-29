@@ -2,8 +2,12 @@ namespace clit
 
 // TGStat JSON file parser and live HTTPS API importer (using Blood's pure `http` + `http.tls`).
 
-priv fn tgstat_check_envelope(text: str) -> std.json.Cursor fails { Problem } {
-    let c = std.json.Cursor.new(text)
+priv const TGSTAT_MAX_BYTES: u64 = 8 * 1024 * 1024
+
+priv fn tgstat_check_envelope(mut source: std.json.Cursor) -> std.json.Cursor fails { Problem } {
+    let doc = source.next_doc() catch { _ => fail operational("invalid TGStat JSON") }
+    let .Some(c) = doc else { fail operational("invalid TGStat JSON") }
+    if !source.at_end() { fail operational("invalid TGStat JSON") }
     let status = c.str_or("status", "") catch { _ => fail operational("invalid TGStat JSON") }
     if status != "ok" {
         let err = c.str_or("error", "") catch { _ => "" }
@@ -22,34 +26,25 @@ priv fn tgstat_parse_points(
     expected_metric: str,
     start_day: str,
     end_day: str,
-) -> Vec<DailyPoint> fails { Problem } {
+) -> std.NonEmptyVec<DailyPoint> fails { Problem } {
     let points: Vec<DailyPoint> = []
-    let seen: Vec<str> = []
+    let seen: Set<str> = Set.new()
     let metric = expected_metric.clone()
     loop {
         let elem = resp.next_elem() catch { _ => fail operational("unexpected TGStat response format") }
         let .Some(row) = elem else { break }
         let period = row.str_or("period", "") catch { _ => "" }
-        if (try std.time.parse_date(period)).is_err() || seen.contains(period) {
+        if (try std.time.parse_date(period)).is_err() || !seen.insert_str_view(period) {
             fail operational("expected unique TGStat daily periods (YYYY-MM-DD)")
         }
-        seen.push(period.clone())
-        let has_p = (try { row.field("participants_count")?.as_i64()? }).is_ok()
-        let has_v = (try { row.field("views_count")?.as_i64()? }).is_ok()
-        if has_p == has_v {
-            fail operational("expected one TGStat daily count per row for the same metric")
+        let participants = row.get_field("participants_count") catch { _ => fail operational("unexpected TGStat response format") }
+        let views = row.get_field("views_count") catch { _ => fail operational("unexpected TGStat response format") }
+        let (name, key, count) = match (participants, views) {
+            (.Some(v), .None) => ("subscribers", "participants_count", v),
+            (.None, .Some(v)) => ("views", "views_count", v),
+            _ => fail operational("expected one TGStat daily count per row for the same metric")
         }
-        let (name, key, val) = if has_p {
-            let v = (row.field("participants_count") catch { _ => fail operational("unexpected TGStat response format") }).as_i64() catch {
-                _ => fail operational("unexpected TGStat response format")
-            }
-            ("subscribers", "participants_count", v)
-        } else {
-            let v = (row.field("views_count") catch { _ => fail operational("unexpected TGStat response format") }).as_i64() catch {
-                _ => fail operational("unexpected TGStat response format")
-            }
-            ("views", "views_count", v)
-        }
+        let val = count.as_i64() catch { _ => fail operational("unexpected TGStat response format") }
         if metric.is_empty() { metric = name.clone() }
         if name != metric || val < 0 {
             fail operational("expected one TGStat daily count per row for the same metric")
@@ -57,47 +52,80 @@ priv fn tgstat_parse_points(
         if !start_day.is_empty() && (period < start_day || period > end_day) { continue }
         points.push(DailyPoint { graph: move name, series: move key, day: move period, value: val.to_f64() })
     }
-    if points.is_empty() { fail operational("TGStat returned no daily data for this period") }
-    points
+    match std.NonEmptyVec.from_vec(move points) {
+        .Ok(data) => data,
+        .Err(_) => fail operational("TGStat returned no daily data for this period")
+    }
 }
 
-priv fn read_tgstat_file(path: str) -> Vec<DailyPoint> needs { std.sys.Fs } fails { Problem } {
-    let bytes = std.sys.Fs.read_regular_bounded(path, 8 * 1024 * 1024) catch {
+// A live lookup and its daily series share one output allocation. Both
+// compressed input and expanded JSON have independent hard limits.
+priv fn decode_tgstat_body(mut out: std.bytes.Bytes, move raw: std.bytes.Bytes, encoding: str) fails { Problem } {
+    let too_large = "cannot read TGStat response (maximum 8 MiB)"
+    if raw.len() > TGSTAT_MAX_BYTES { fail operational(too_large) }
+    let coding = std.text.ascii_lower_str(encoding.trim())
+    if coding is "" | "identity" {
+        out = move raw
+        return
+    }
+    if !(coding is "br" | "gzip") { fail operational("unsupported TGStat content encoding") }
+    out.clear()
+    let decoded: Result<u64, Problem> = out.with_vec { mut bytes =>
+        try {
+            if coding == "br" {
+                brotli.decompress_into(raw, TGSTAT_MAX_BYTES, mut bytes) catch {
+                    brotli.Error.OutputTooLarge => fail operational(too_large),
+                    _ => fail operational("invalid Brotli TGStat response")
+                }
+            } else {
+                std.compress.gzip.decompress_into(raw, TGSTAT_MAX_BYTES, mut bytes) catch {
+                    std.compress.gzip.Error.OutputTooLarge => fail operational(too_large),
+                    _ => fail operational("invalid gzip TGStat response")
+                }
+            }
+        }
+    }
+    if decoded is .Err(err) { fail err }
+}
+
+priv fn read_tgstat_file(path: str) -> std.NonEmptyVec<DailyPoint> needs { std.sys.Fs } fails { Problem } {
+    let raw = std.sys.Fs.read_regular_bounded(path, TGSTAT_MAX_BYTES) catch {
         _ => fail operational("cannot read TGStat response (maximum 8 MiB)")
     }
-    let text = bytes.view_of().to_str() catch { _ => fail operational("invalid TGStat JSON") }
-    let resp = tgstat_check_envelope(text)?
+    let encoding = if path.ends_with(".br") { "br" } else if path.ends_with(".gz") { "gzip" } else { "" }
+    let bytes = std.bytes.Bytes.new()
+    decode_tgstat_body(mut bytes, move raw, encoding)?
+    let source = std.json.Cursor.new(bytes)
+    let resp = tgstat_check_envelope(mut source)?
     tgstat_parse_points(mut resp, "", "", "")?
 }
 
 priv fn url_encode_param(s: str) -> str {
     let out = ""
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' || c == '~' {
-            out.push(s[i..i + 1])
-        } else {
-            out.push("%")
-            out.push(std.enc.hex_str([c]))
-        }
-    }
+    std.enc.push_percent(mut out, s, .Component)
     out
 }
 
-priv fn tgstat_http_get(url: str) -> str
+priv fn tgstat_http_get(url: str, mut out: std.bytes.Bytes)
     needs { http.Client } fails { Problem } {
-    let resp = http.Client.get(url) catch { _ => fail operational("TGStat request failed") }
+    let opts = http.RequestOptions {
+        max_response_bytes: .Some(TGSTAT_MAX_BYTES),
+        headers: [("Accept-Encoding", "br, gzip")],
+    }
+    let resp = http.Client.get(url, opts) catch {
+        http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => fail operational("cannot read TGStat response (maximum 8 MiB)"),
+        _ => fail operational("TGStat request failed")
+    }
     if resp.status != 200u16 {
         fail operational("TGStat returned HTTP ${resp.status}")
     }
-    let raw = resp.bytes()
-    if raw.len > 8 * 1024 * 1024 {
-        fail operational("cannot read TGStat response (maximum 8 MiB)")
-    }
-    raw.to_str() catch { _ => fail operational("invalid TGStat JSON") }
+    let encodings = resp.headers.get_all("Content-Encoding")
+    if encodings.len() > 1 { fail operational("unsupported TGStat content encoding") }
+    let encoding = encodings.get(0) ?? ""
+    decode_tgstat_body(mut out, std.bytes.Bytes.from_vec(move resp.body), encoding)?
 }
 
-priv fn fetch_tgstat(username: str, start_day: str, end_day: str, metric: str, token: str) -> (i64, Vec<DailyPoint>)
+priv fn fetch_tgstat(username: str, start_day: str, end_day: str, metric: str, token: str) -> (i64, std.NonEmptyVec<DailyPoint>)
     needs { http.Client } fails { Problem } {
     if token.trim().is_empty() {
         fail operational("set TGSTAT_TOKEN for a live TGStat import, or use --file with a signed chat ID")
@@ -107,9 +135,12 @@ priv fn fetch_tgstat(username: str, start_day: str, end_day: str, metric: str, t
     let end_ts = timestamp(end_day) + 86399
     if start_ts <= 0 || end_ts < start_ts { fail usage("provide valid --start-date and --end-date") }
 
-    let info_url = "https://api.tgstat.ru/channels/get?token=${url_encode_param(token)}&channelId=%40${url_encode_param(clean)}"
-    let info_txt = tgstat_http_get(info_url)?
-    let info = tgstat_check_envelope(info_txt)?
+    let encoded = url_encode_param(token)
+    let info_url = "https://api.tgstat.ru/channels/get?token=$encoded&channelId=%40${url_encode_param(clean)}"
+    let body = std.bytes.Bytes.new()
+    tgstat_http_get(info_url, mut body)?
+    let source = std.json.Cursor.new(body)
+    let info = tgstat_check_envelope(mut source)?
     let tgstat_id = info.i64_or("id", 0) catch { _ => 0 }
     let tg_id = info.i64_or("tg_id", 0) catch { _ => 0 }
     let uname = info.str_or("username", "") catch { _ => "" }
@@ -133,25 +164,106 @@ priv fn fetch_tgstat(username: str, start_day: str, end_day: str, metric: str, t
         fail operational("could not verify the TGStat channel identity")
     }
     let chat_id = -1000000000000 - tg_id
-    let metrics: Vec<str> = if metric == "both" { ["subscribers", "views"] } else { [metric.clone()] }
-    let all: Vec<DailyPoint> = []
-    for m in metrics {
-        if !(m is "subscribers" | "views") { fail operational("unknown TGStat metric") }
-        let m_url = "https://api.tgstat.ru/channels/$m?token=${url_encode_param(token)}&channelId=$tgstat_id&group=day&startDate=$start_ts&endDate=$end_ts"
-        let m_txt = tgstat_http_get(m_url)?
-        let m_resp = tgstat_check_envelope(m_txt)?
-        let pts = tgstat_parse_points(mut m_resp, m, start_day, end_day)?
-        for p in move pts { all.push(move p) }
+    let params = "token=$encoded&channelId=$tgstat_id&group=day&startDate=$start_ts&endDate=$end_ts"
+    let query = TgstatQuery { params: move params, start_day: start_day.clone(), end_day: end_day.clone() }
+    let first = if metric == "both" { "subscribers" } else { metric.clone() }
+    let all = fetch_tgstat_metric(first, query, mut body)?
+    if metric == "both" {
+        let views = fetch_tgstat_metric("views", query, mut body)?
+        all.reserve(views.len())
+        for point in move views.into_vec() { all.push(move point) }
     }
     (chat_id, move all)
 }
 
+priv struct TgstatQuery {
+    params: str
+    start_day: str
+    end_day: str
+}
+
+priv fn fetch_tgstat_metric(metric: str, query: TgstatQuery, mut body: std.bytes.Bytes)
+    -> std.NonEmptyVec<DailyPoint> needs { http.Client } fails { Problem } {
+    if !(metric is "subscribers" | "views") { fail operational("unknown TGStat metric") }
+    let url = "https://api.tgstat.ru/channels/$metric?${query.params}"
+    tgstat_http_get(url, mut body)?
+    let source = std.json.Cursor.new(body)
+    let resp = tgstat_check_envelope(mut source)?
+    tgstat_parse_points(mut resp, metric, query.start_day, query.end_day)?
+}
+
 test "TGStat JSON envelope and daily points parsing" {
     let ok_json = "{\"status\":\"ok\",\"response\":[{\"period\":\"2026-01-01\",\"participants_count\":100},{\"period\":\"2026-01-02\",\"participants_count\":120}]}"
-    let resp = tgstat_check_envelope(ok_json)?
+    let source = std.json.Cursor.new(ok_json)
+    let resp = tgstat_check_envelope(mut source)?
     let pts = tgstat_parse_points(mut resp, "", "", "")?
-    assert pts.len() == 2 && pts[0].graph == "subscribers" && pts[1].value == 120.0
+    assert pts.len() == 2 && pts.first().graph == "subscribers" && pts.last().value == 120.0
 
     let err_json = "{\"status\":\"error\",\"error\":\"token_invalid\"}"
-    assert (try tgstat_check_envelope(err_json)).is_err()
+    let err_source = std.json.Cursor.new(err_json)
+    assert (try tgstat_check_envelope(mut err_source)).is_err()
+}
+
+test "TGStat requires one complete envelope and one consistent nonempty series" {
+    for bad in ["", "{\"status\":\"ok\",\"response\":[]", "{\"status\":\"ok\",\"response\":[]}{}", "{\"status\":\"ok\",\"response\":[]}true"] {
+        let source = std.json.Cursor.new(bad)
+        assert (try tgstat_check_envelope(mut source)).is_err()
+    }
+    for bad in [
+        "[]",
+        "[{\"period\":\"2026-01-01\",\"views_count\":-1}]",
+        "[{\"period\":\"2026-01-01\",\"views_count\":1,\"participants_count\":null}]",
+        "[{\"period\":\"2026-01-01\",\"views_count\":1},{\"period\":\"2026-01-01\",\"views_count\":2}]",
+        "[{\"period\":\"2026-01-01\",\"views_count\":1},{\"period\":\"2026-01-02\",\"participants_count\":2}]"
+    ] {
+        let rows = std.json.Cursor.new(bad)
+        assert (try tgstat_parse_points(mut rows, "", "", "")).is_err()
+    }
+    let rows = std.json.Cursor.new("[{\"period\":\"2026-01-02\",\"views_count\":1}]")
+    assert (try tgstat_parse_points(mut rows, "views", "2026-01-03", "2026-01-04")).is_err()
+}
+
+test "TGStat HTTP client bounds each request and combines both metrics in order" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/channels/get", 200u16, "{\"status\":\"ok\",\"response\":{\"id\":12,\"tg_id\":345,\"username\":\"example\"}}")
+        let subs = "{\"status\":\"ok\",\"response\":[{\"period\":\"2026-01-01\",\"participants_count\":200}]}"
+        let views = "{\"status\":\"ok\",\"response\":[{\"period\":\"2026-01-01\",\"views_count\":42},{\"period\":\"2026-01-02\",\"views_count\":17}]}"
+        let routes: Vec<(str, str, Vec<u8>)> = [
+            ("/channels/subscribers", "br", brotli.compress(subs)),
+            ("/channels/views", "gzip", std.compress.gzip.compress(views)),
+        ]
+        for (path, coding, body) in move routes {
+            let headers = http.ClientHeaders.new()
+            headers.append("Content-Encoding", coding)?
+            http.ClientStubCtrl.add_route(http.StubRoute {
+                matcher: .Exact { path: move path },
+                reply: .Ok { status: 200u16, headers: move headers, body: move body }
+            })
+        }
+        let (id, points) = fetch_tgstat("@example", "2026-01-01", "2026-01-01", "both", "sample+token&")?
+        assert id == -1000000000345 && points.len() == 2
+        assert points.first().graph == "subscribers" && points.first().value == 200.0
+        assert points.last().graph == "views" && points.last().value == 42.0
+        assert http.ClientStubCtrl.request_count() == 3
+        for req in http.ClientStubCtrl.requests() {
+            assert req.max_response_bytes == TGSTAT_MAX_BYTES
+            assert req.headers.get("Accept-Encoding") == .Some("br, gzip")
+            assert req.url.contains("token=sample%2Btoken%26&")
+        }
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "TGStat bounds expanded data and rejects corrupt or unsupported encodings" {
+    let buf = std.bytes.Bytes.new()
+    let large = Vec.filled(TGSTAT_MAX_BYTES + 1, 32u8)
+    let compressed = std.bytes.Bytes.from_vec(std.compress.gzip.compress(large))
+    assert (try decode_tgstat_body(mut buf, move compressed, "gzip")).is_err()
+    assert buf.is_empty()
+    for coding in ["br", "gzip", "br, gzip", "unsupported"] {
+        assert (try decode_tgstat_body(mut buf, std.bytes.Bytes.zeroed(2), coding)).is_err()
+        assert buf.is_empty()
+    }
+    decode_tgstat_body(mut buf, std.bytes.Bytes.from_vec(brotli.compress("ok")), "BR")?
+    assert buf.view_of().eq(b"ok")
 }

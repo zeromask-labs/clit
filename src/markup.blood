@@ -19,29 +19,15 @@ priv fn utf16_len(s: str) -> i32 {
 }
 
 priv fn valid_http_url(raw: str) -> bool {
-    let rest = if raw.starts_with("https://") {
-        raw[8..raw.len()].clone()
-    } else if raw.starts_with("http://") {
-        raw[7..raw.len()].clone()
-    } else {
-        return false
-    }
-    if rest.is_empty() || controls(raw) || raw.contains(" ") { return false }
-    let slash = rest.find("/") ?? rest.len()
-    let q = rest.find("?") ?? rest.len()
-    let h = rest.find("#") ?? rest.len()
-    let end = std.num.min(slash, std.num.min(q, h))
-    let authority = rest[0..end].clone()
-    if authority.is_empty() || authority.contains("@") { return false }
-    // Hostname (strip optional :port, handle IPv6 [...])
-    let host = if authority.starts_with("[") {
-        let close = authority.find("]") ?? return false
-        authority[1..close].clone()
-    } else {
-        let colon = authority.find(":") ?? authority.len()
-        authority[0..colon].clone()
-    }
-    !host.is_empty()
+    let start: u64 = if raw.starts_with("https://") { 8 } else if raw.starts_with("http://") { 7 } else { return false }
+    if controls(raw) || raw.contains(" ") || raw.contains("\\") { return false }
+    // WHATWG parsing normalizes empty userinfo and redundant slashes. Reject
+    // both spellings in the original authority before accepting a link.
+    let rest: [u8] = raw[start..]
+    let end = std.bytes.find_byte3(rest, 0, rest.len, '/', '?', '#')
+    if end == 0 || std.bytes.find_byte(rest, 0, end, '@') < end { return false }
+    let url = std.url.parse(raw) catch { std.Malformed { .. } => return false }
+    !url.host.is_empty() && url.userinfo.is_empty()
 }
 
 priv fn u32_to_utf8_str(cp: u32) -> Option<str> {
@@ -402,4 +388,14 @@ test "HTML and Markdown markup parsing and validation" {
     assert t2 == "bold and site code"
     assert e2.len() == 3
     assert (try parse_markup("[me](tg://user?id=1)", "markdown")).is_err()
+}
+
+test "markup URLs have a valid host and port without user information" {
+    assert valid_http_url("https://example.org:8443/path?q=a@b#part")
+    assert valid_http_url("http://[::1]:8080/")
+    assert valid_http_url("https://пример.рф/")
+    for link in ["https:///missing", "https://@example.org/", "https://example.org:99999",
+                 "https://example.org:bad", "https://[::1]extra", "https://bad\\path", "https://bad host"] {
+        assert !valid_http_url(link)
+    }
 }

@@ -97,7 +97,7 @@ priv fn mt_account_update(mut c: MtClient, first: str, last: str, clear_last: bo
     if !last.is_empty() || clear_last { w.str(if clear_last { "" } else { last }) }
     if !about.is_empty() || clear_about { w.str(if clear_about { "" } else { about }) }
     let u = c.invoke(w.buf.view_of(), timeout_ns)?
-    c.ingest_entities([u.clone()], [])
+    c.ingest_entities([u], [])
     if peer_from_user(u) is .Some(p) { return p.to_json() }
     "{}"
 }
@@ -109,7 +109,7 @@ priv fn mt_account_username(mut c: MtClient, username: str, timeout_ns: u64) -> 
     w.u32(FN_ACCOUNT_UPDATE_USERNAME)
     w.str(clean)
     let u = c.invoke(w.buf.view_of(), timeout_ns)?
-    c.ingest_entities([u.clone()], [])
+    c.ingest_entities([u], [])
     if peer_from_user(u) is .Some(p) { return p.to_json() }
     "{}"
 }
@@ -125,7 +125,7 @@ priv fn mt_account_blocked(mut c: MtClient, offset: i32, limit: i32, timeout_ns:
     c.ingest_entities(res.objs("users"), res.objs("chats"))
     let items: Vec<str> = []
     for bp in res.objs("blocked") {
-        let pid = tl_peer_id(bp.obj("peer_id"))
+        let pid = bp.peer_id("peer_id")
         let p_opt: Option<PeerInfo> = try c.peers.get(pid)
         if p_opt is .Some(p) { items.push(p.to_json()) }
     }
@@ -162,7 +162,7 @@ priv fn mt_channel_inspect(mut c: MtClient, p: PeerInfo, timeout_ns: u64) -> str
     let ch = TlObj.empty()
     let plain = channel_plain_id(p.id)
     for item in res.objs("chats") {
-        if item.cid == CT_CHANNEL && item.i64("id") == plain { ch = item.clone(); break }
+        if item.cid == CT_CHANNEL && item.i64("id") == plain { ch = item.to_owned(); break }
     }
     let kind = if ch.bool("megagroup") && !ch.bool("broadcast") { "supergroup" } else { "channel" }
     let title = ch.str("title")
@@ -432,7 +432,7 @@ priv fn banned_rights_mask(rights: str, ban: bool) -> u32 {
 }
 
 priv fn participant_json(pt: TlObj, c: MtClient) -> str {
-    let uid = if pt.has("user_id") { pt.i64("user_id") } else { tl_peer_id(pt.obj("peer")) }
+    let uid = if pt.has("user_id") { pt.i64("user_id") } else { pt.peer_id("peer") }
     let p_opt: Option<PeerInfo> = try c.peers.get(uid)
     let p = p_opt ?? PeerInfo { id: uid, kind: "user" }
     let (role, present) = match pt.cid {

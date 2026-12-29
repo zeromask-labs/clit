@@ -21,12 +21,12 @@ trap cleanup EXIT
     [ "$("$plan" major)" = 2.0.0 ]
     if "$plan" invalid 2>/dev/null; then exit 1; fi
 )
-blood build --dev -o "$work/clit"
+blood --frozen build --dev -o "$work/clit"
 [ "$("$work/clit" --version)" = dev ]
 "$work/clit" commands | grep -q '"version":"dev"'
 
 printf 'namespace clit\n\npriv const VERSION: str = "1.11.0"\n' > src/version.blood
-blood build --dev -o "$work/clit-rel"
+blood --frozen build --dev -o "$work/clit-rel"
 [ "$("$work/clit-rel" --version)" = 1.11.0 ]
 "$work/clit-rel" commands | grep -q '"version":"1.11.0"'
 echo 'Version tests passed'
