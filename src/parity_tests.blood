@@ -122,10 +122,11 @@ test "v3 accepts legacy ID spellings and rejects ambiguous or mistyped requests"
     let line = "{\"Op\":\"v3/stats part\",\"CallID\":\"42\",\"StoryID\":9,\"Timeout\":0,\"Archive\":{\"IDs\":[5,7],\"MediaID\":12345678901,\"Size\":12,\"Offset\":4},\"Future\":true}"
     let r = parse_wire_req(line)?
     assert r.story_id == 9 && r.call_id == "42" && r.timeout_ns == 10_000_000_000
-    assert r.archive.ids.len() == 2 && r.archive.ids[1] == 7
-    assert r.archive.media_id == 12345678901 && r.archive.size == 12 && r.archive.offset == 4
+    let archive = r.archive.get()?
+    assert archive.ids == .Some([5i32, 7i32])
+    assert archive.media_id == 12345678901 && archive.size == 12 && archive.offset == 4
     let opts = parse_wire_req("{\"Op\":\"ping\"}")?
-    assert opts.limit == 10 && opts.archive.ids.is_empty()
+    assert opts.limit == 10 && opts.archive.is_none()
     for bad in [
         "{}",
         "{\"Op\":\"ping\",\"Op\":\"v3/send\"}",

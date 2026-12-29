@@ -20,6 +20,11 @@ jobs:
       - run: blood --frozen check
       - run: blood --frozen test --release
       - run: blood --frozen build -o bin/clit
+      - name: Exercise the built CLI and daemon offline
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clit-e2e"
+          "$RUNNER_TEMP/clit-e2e/bin/python" -m pip install -r scripts/e2e/requirements.txt
+          "$RUNNER_TEMP/clit-e2e/bin/python" -m pytest -q scripts/e2e
       - run: scripts/test-version.sh
       - run: sh scripts/test-install.sh
       - run: scripts/test-release-signing.sh

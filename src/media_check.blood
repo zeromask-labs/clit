@@ -100,12 +100,59 @@ priv fn validate_ogg_opus(data: [u8]) -> i32 fails { Problem } {
 priv const PHOTO_MAX_BYTES: u64 = 10 * 1024 * 1024
 priv const PHOTO_ERROR: str = "photos must be valid JPEG, PNG, TIFF or TGA images up to 10 MiB"
 
+// image.inspect validates classic TIFF, but Blood 0.0.26 ignores Orientation.
+// Read only the first image directory. Tag 274 is one inline SHORT.
+priv fn tiff_orientation(data: [u8]) -> Option<u16> {
+    let r = std.bytes.Reader.new(data)
+    let little = r.peek_u8()? == 'I'
+    r.skip(4)?
+    let offset = if little { r.u32_le()? } else { r.u32_be()? }
+    r.seek(offset.to_u64())?
+    let count = if little { r.u16_le()? } else { r.u16_be()? }
+    let orientation: u16 = 0
+    for _ in 0..count {
+        let entry = r.take(12)?
+        let tag = if little { std.bytes.load_u16_le(entry, 0) } else { std.bytes.load_u16_be(entry, 0) }
+        if tag != 274 { continue }
+        let kind = if little { std.bytes.load_u16_le(entry, 2) } else { std.bytes.load_u16_be(entry, 2) }
+        let n = if little { std.bytes.load_u32_le(entry, 4) } else { std.bytes.load_u32_be(entry, 4) }
+        if orientation != 0 || kind != 3 || n != 1 { return .None }
+        orientation = if little { std.bytes.load_u16_le(entry, 8) } else { std.bytes.load_u16_be(entry, 8) }
+        if orientation < 1 || orientation > 8 { return .None }
+    }
+    .Some(if orientation == 0 { 1 } else { orientation })
+}
+
+// Orientations 5–8 transpose the axes. Reflect in display coordinates and
+// copy whole RGBA pixels, reusing the album's decode buffer when available.
+priv fn orient_tiff(mut img: image.Image, orientation: u16, mut pixels: Vec<u8>) {
+    let transpose = orientation >= 5
+    let flip_x = orientation is 2 | 3 | 6 | 7
+    let flip_y = orientation is 3 | 4 | 7 | 8
+    let stride = img.w.to_u64()
+    if transpose { std.mem.swap(mut img.w, mut img.h) }
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    pixels.clear()
+    if pixels.cap() < img.pixels.len() { pixels = Vec.with_capacity_u8(img.pixels.len()) }
+    for y in 0..h {
+        let row = if flip_y { h - 1 - y } else { y }
+        for x in 0..w {
+            let col = if flip_x { w - 1 - x } else { x }
+            let index = if transpose { col * stride + row } else { row * stride + col }
+            pixels.push_u32_le(std.bytes.load_u32_le(img.pixels, 4 * index))
+        }
+    }
+    img.pixels = std.mem.take(mut pixels)
+}
+
 // Check dimensions before allocating the raster. Fully decode even passthrough
 // formats so a malformed photo fails before the first upload in an album.
 priv fn prepare_photo(move raw: std.bytes.Bytes, mut pixels: Vec<u8>) -> (str, Vec<u8>) fails { Problem } {
     if raw.len() < 8 || raw.len() > PHOTO_MAX_BYTES { fail usage(PHOTO_ERROR.clone()) }
     let caps = image.Caps.default()
     let header = image.inspect(raw, caps) catch { _ => fail usage(PHOTO_ERROR.clone()) }
+    if !(header.format is .Jpeg | .Png | .Tiff | .Tga) { fail usage(PHOTO_ERROR.clone()) }
     let w = header.w.to_u64()
     let h = header.h.to_u64()
     let lo = std.num.min(w, h)
@@ -119,8 +166,11 @@ priv fn prepare_photo(move raw: std.bytes.Bytes, mut pixels: Vec<u8>) -> (str, V
         let name = if header.format == .Jpeg { "photo.jpeg" } else { "photo.png" }
         return (move name, raw.into_vec())
     }
-    if !(header.format is .Tiff | .Tga) { fail usage(PHOTO_ERROR.clone()) }
+    let orientation = if header.format == .Tiff {
+        tiff_orientation(raw) ?? fail usage(PHOTO_ERROR.clone())
+    } else { 1u16 }
     let img = image.decode(raw, caps) catch { _ => fail usage(PHOTO_ERROR.clone()) }
+    if orientation != 1 { orient_tiff(mut img, orientation, mut pixels) }
     let png = image.png_encode(img) catch { _ => fail usage("cannot convert photo to PNG") }
     if png.len() > PHOTO_MAX_BYTES { fail usage("converted photo exceeds 10 MiB") }
     ("photo.png", move png)

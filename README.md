@@ -137,9 +137,16 @@ blood --frozen test --release
 blood --frozen build -o bin/clit
 ```
 
+The offline end-to-end tests run `bin/clit` (or `CLIT_BIN`) with temporary profiles, a real daemon and a loopback MTProto peer. They need no Telegram account. From a Python virtual environment, run
+
+```sh
+python -m pip install -r scripts/e2e/requirements.txt
+python -B -m pytest -q scripts/e2e
+```
+
 ### Blood 0.0.26 performance
 
-These offline medians compare `b0b301f` on Blood 0.0.22 with the updated code on 0.0.26 on an Apple M4 running macOS 27.3 arm64. They include both compiler and application changes. Telegram network latency is outside the measurement.
+These offline medians compare `v2.0.0` (`a09ac0c`) on Blood 0.0.22 with the updated code on 0.0.26 on an Apple M4 running macOS 27.3 arm64. They include both compiler and application changes. Telegram network latency is outside the measurement.
 
 | Fresh CLI process | Before | After | Peak RSS before | Peak RSS after |
 | --- | ---: | ---: | ---: | ---: |
@@ -160,7 +167,7 @@ For a smaller local binary, use `blood --frozen build --opt s -o bin/clit-small`
 | Encode and decode a 512 KiB TL byte string | 271.990 µs | 15.864 µs | 17.15× |
 | Parse 3,650 TGStat daily points | 7.748 ms | 0.461 ms | 16.81× |
 
-To repeat the comparison, save a 0.0.22 build of `b0b301f` as `bin/clit-v22` and build the current CLI as above. The native benchmarks in [src/bench.blood](src/bench.blood) prepare inputs outside the timer. The older build used the same fixtures with owned TL buffers and its string-based TGStat parser.
+To repeat the comparison, build `v2.0.0` with Blood 0.0.22 as `bin/clit-v22` and the Blood 0.0.26 upgrade (`ed79b37`) as `bin/clit`. The native benchmarks in [src/bench.blood](src/bench.blood) prepare inputs outside the timer. The older build used the same fixtures with owned TL buffers and its string-based TGStat parser.
 
 ```sh
 python3 scripts/bench-blood.py --baseline bin/clit-v22 --candidate bin/clit --runs 100 --warmup 10

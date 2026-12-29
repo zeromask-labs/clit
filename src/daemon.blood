@@ -197,7 +197,7 @@ priv fn daemon_serve(dir: str, profile: str, has_ready_fd: bool)
                                     }
                                 }
                             } else {
-                                let reply = execute_v3(req, mut client, mut bus)
+                                let reply = execute_v3(move req, mut client, mut bus)
                                 let _ = write_sock_line(cli_fd, reply)
                                 std.sys.Net.close_quiet(move cli_fd)
                             }
