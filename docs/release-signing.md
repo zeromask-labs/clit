@@ -57,18 +57,23 @@ binary plus `share/clit/skills/clit/` and `share/clit/docs/` from the same
 archive. Check the installed formula with `brew test zeromask1337/tap/clit`.
 
 In Clit's repository settings, create a separate `homebrew` environment
-restricted to `master`. Add `HOMEBREW_TAP_TOKEN` there as an environment
-secret. Use a fine-grained personal access token limited to
+restricted to `master`. Store `HOMEBREW_TAP_TOKEN` only in that environment.
+Use a fine-grained personal access token limited to
 `zeromask1337/homebrew-tap` with read and write access to
 [Contents](https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents)
 and [Pull requests](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request).
-Only the proposal step receives this token. Missing credentials fail the job
-without falling back to Clit's token or a local GitHub login.
+
+**Release** [passes the secret by name](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+when calling **Homebrew**. Marking it required under `workflow_call` makes a
+missing mapping fail validation before GitHub can supply an empty string.
+For both release and standalone runs, the `propose` job reads the value from
+the `homebrew` environment. Only the proposal step receives the token. It
+rejects an empty value without falling back to Clit's token or a local login.
 
 If the tap job fails, the GitHub release stays published. Fix the problem
 and dispatch **Homebrew** alone on `master` for the latest signed stable tag.
-For the initial backfill while `v1.1.0` is latest, run
-`gh workflow run homebrew.yml --ref master -f tag=v1.1.0`.
+Use `gh release view --json tagName --jq .tagName` to find the tag, then run
+`gh workflow run homebrew.yml --ref master -f tag=vX.Y.Z` with that tag.
 This needs no signing key or new release. Retries reuse a matching branch
 and open PR, and stop if the tap is already up to date. Inspect conflicting
 branch changes manually. The workflow rejects older releases.
@@ -103,7 +108,7 @@ private key and run `CLIT_VERSION=$(scripts/next-version.sh minor) scripts/packa
 OpenSSL prompts for the passphrase. The verified files go to `bin/release/vVERSION`.
 
 Run `ruby scripts/test-homebrew.rb` for offline tests with a temporary key
-and a fake tap API. To preview a real formula, download the six assets once
+and a fake tap API. To preview a real formula, download the release assets once
 or use an existing directory containing them. Rendering works offline and
 requires no tap credential. Only `--propose` enables writes.
 
