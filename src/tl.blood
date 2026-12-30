@@ -140,7 +140,7 @@ pub fn TlObj.str(o: TlObj, name: str) -> str {
     let .Some(idx) = o.find_idx(name) else { return "" }
     match o.vals[idx] {
         .Str(v) => v.clone(),
-        .Bytes(v) => v.view_of().to_str() catch { _ => "" },
+        .Bytes(v) => v.view_of().to_str() ?? "",
         _ => ""
     }
 }
@@ -314,7 +314,7 @@ pub fn TlReader.bytes(mut r: TlReader) -> Vec<u8> fails { Problem } {
 
 priv fn TlReader.str(mut r: TlReader) -> str fails { Problem } {
     let data = r.bytes_view()?
-    data.to_str() catch { std.Malformed { .. } => "" }
+    data.to_str() ?? ""
 }
 
 priv fn TlReader.read_bare_message(mut r: TlReader, depth: u64) -> TlObj fails { Problem } {
@@ -556,6 +556,13 @@ test "TL rejects short scalars, invalid lengths and missing alignment bytes" {
     }
 }
 
+test "TL strings default invalid UTF-8 to empty and consume the full field" {
+    let data: Vec<u8> = [1, 255, 0, 0, 1, 65, 0, 0]
+    let r = TlReader.new(data)
+    assert r.str()? == ""
+    assert r.str()? == "A"
+}
+
 test "TL views filter mixed vectors and owned fields survive their parent" {
     let obj = TlObj {
         names: ["items", "bytes", "other"],
@@ -566,6 +573,7 @@ test "TL views filter mixed vectors and owned fields survive their parent" {
     assert items.len() == 2 && items[0].cid == CT_PEER_USER && items[1].cid == CT_PEER_CHANNEL
     assert obj.objs("missing").is_empty() && obj.objs("other").is_empty()
     assert obj.bytes_view("other").eq(b"test") && obj.bytes_view("items").len == 0
+    assert obj.str("bytes") == ""
     let saved = obj.owned_objs("items")
     let bytes = obj.bytes("bytes")
     obj.vals.clear()

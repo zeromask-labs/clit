@@ -248,7 +248,8 @@ pub fn MtClient.start(dir: str, profile: str) -> MtClient
     let ws = TlWriter.new()
     ws.u32(FN_UPDATES_GET_STATE)
     let _ = try client.conn.invoke(ws.buf.view_of(), 10_000_000_000)
-    client.persist_session() catch { _ => () }
+    // The verified connection remains usable if refreshing the session file fails.
+    client.persist_session() ?? ()
     client
 }
 
@@ -299,7 +300,8 @@ pub fn MtClient.open_dc_conn(mut c: MtClient, target_dc: i32, timeout_ns: u64) -
         salt: dc_conn.salt,
         authorized: true,
     })
-    c.persist_session() catch { _ => () }
+    // The new DC key is already available in memory.
+    c.persist_session() ?? ()
     dc_conn
 }
 
@@ -368,7 +370,7 @@ pub fn MtClient.resolve(mut c: MtClient, target: str, timeout_ns: u64) -> PeerIn
         let cached: Option<PeerInfo> = try c.peers.get(id)
         if cached is .Some(p) { return p }
         // Cold-session fallback: warm dialogs once
-        c.warm_dialogs(timeout_ns) catch { _ => () }
+        c.warm_dialogs(timeout_ns) ?? ()
         let retry: Option<PeerInfo> = try c.peers.get(id)
         if retry is .Some(p) { return p }
         // Try basic chat or zero-hash lookup

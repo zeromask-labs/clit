@@ -648,7 +648,7 @@ priv fn execute_v3_inner(move r: WireReq, mut c: MtClient, mut bus: EventBus) ->
             let color: i32 = 0i32
             if !r.topic_color.is_empty() {
                 flags = flags | 1u32
-                let b = std.enc.hex_decode_vec(r.topic_color) catch { _ => [] }
+                let b = std.enc.hex_decode_vec(r.topic_color) ?? []
                 if b.len() == 3 { color = ((b[0].to_u32() << 16u32) | (b[1].to_u32() << 8u32) | b[2].to_u32()).to_i32() }
             }
             let icon = decimal(r.topic_icon)

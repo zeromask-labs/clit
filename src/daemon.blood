@@ -41,7 +41,7 @@ priv fn read_sock_line(fd: std.os.Fd, deadline_ns: u64) -> Vec<u8>
                         std.num.clamp(((deadline_ns - now) / 1_000_000).to_i64(), 1, 500).to_i32()
                     }
                     let pb = std.os.poll_batch(fd.borrow().raw_fd(), 1i16)
-                    let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), rem) catch { _ => 0i32 }
+                    let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), rem) ?? 0i32
                     continue
                 }
                 fail operational("invalid daemon request")
@@ -109,7 +109,7 @@ priv fn daemon_serve(dir: str, profile: str, has_ready_fd: bool)
     let last_ping_ns = std.sys.Clock.now()
 
     while !stopping && !client.shutdown_requested {
-        if (std.sys.Signals.try_recv(sigs) catch { _ => .None }).is_some() { break }
+        if (std.sys.Signals.try_recv(sigs) ?? .None).is_some() { break }
 
         // Periodic MTProto keepalive ping every 30s so Telegram keeps pushing updates
         let now_ping = std.sys.Clock.now()
@@ -120,7 +120,7 @@ priv fn daemon_serve(dir: str, profile: str, has_ready_fd: bool)
 
         // 1. Poll Unix listener for incoming CLI connections (short timeout 50ms)
         let pb = std.os.poll_batch(listener.borrow().raw_fd(), 1i16)
-        let ready_n = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), 50i32) catch { _ => 0i32 }
+        let ready_n = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), 50i32) ?? 0i32
         if ready_n > 0i32 {
             match (try std.os.unix_accept(listener)) {
                 .Err(_) => (),
@@ -209,7 +209,7 @@ priv fn daemon_serve(dir: str, profile: str, has_ready_fd: bool)
         }
 
         // 2. Poll Telegram socket for live updates (non-blocking 20ms)
-        let batches = client.conn.poll_updates(20i32) catch { _ => [] }
+        let batches = client.conn.poll_updates(20i32) ?? []
         for b in move batches { client.dispatch_updates(b, mut bus) }
 
         // 3. Flush events to active `watch` and `wait` subscribers
@@ -333,9 +333,9 @@ priv fn daemon_start(dir: str, profile: str)
             }
         }
         let c = std.json.Cursor.new(line.view_of())
-        let ok = c.bool_or("ok", false) catch { _ => false }
+        let ok = c.bool_or("ok", false) ?? false
         if !ok {
-            let msg = c.str_or("error", "daemon startup failed") catch { _ => "daemon startup failed" }
+            let msg = c.str_or("error", "daemon startup failed") ?? "daemon startup failed"
             fail operational(move msg)
         }
     }
@@ -353,7 +353,7 @@ priv fn wait_daemon_stopped(dir: str, profile: str) needs { std.sys.Fs, std.os.L
         }
         if std.sys.Clock.now() >= deadline { fail operational("shutdown still in progress") }
         let pb = std.os.poll_batch(-1i32, 0i16)
-        let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(0), 25i32) catch { _ => 0i32 }
+        let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(0), 25i32) ?? 0i32
     }
 }
 

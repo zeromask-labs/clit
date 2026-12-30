@@ -23,6 +23,7 @@ class LoopbackDC:
         self.key = os.urandom(256)
         self.key_id = pack("<Q", AuthKey(self.key).key_id)
         self.uploads = []
+        self.album_captions = []
         self.offsets = []
         self.download = "normal"
         # This synthetic profile exists only in the test's temporary directory.
@@ -79,6 +80,14 @@ class LoopbackDC:
             return pack("<I", 0x997275b5)  # boolTrue
         if isinstance(query, fn.messages.SendMediaRequest):
             return bytes(types.UpdateShortSentMessage(21, 1, 1, 1))
+        if isinstance(query, fn.messages.UploadMediaRequest):
+            photo = types.Photo(len(self.uploads), 1, b"", 1, [], 99)
+            return bytes(types.MessageMediaPhoto(photo=photo))
+        if isinstance(query, fn.messages.SendMultiMediaRequest):
+            self.album_captions = [item.message for item in query.multi_media]
+            updates = [types.UpdateMessageID(i, item.random_id)
+                       for i, item in enumerate(query.multi_media, 21)]
+            return bytes(types.Updates(updates, [], [], 1, 1))
         if isinstance(query, fn.upload.GetFileRequest):
             self.offsets.append(query.offset)
             data = DOCUMENT[query.offset:query.offset + query.limit]

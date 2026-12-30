@@ -86,25 +86,25 @@ priv fn daemon_call_json(dir: str, profile: str, wire_json: str, timeout_ns: i64
 priv fn parse_archive_page_json(c: std.json.Cursor) -> (Vec<ArchivePostRow>, Vec<i32>, i32, i32) {
     let posts: Vec<ArchivePostRow> = []
     let deleted: Vec<i32> = []
-    let oldest = (c.i64_or("Oldest", 0) catch { _ => 0 }).to_i32()
-    let newest = (c.i64_or("Newest", 0) catch { _ => 0 }).to_i32()
+    let oldest = (c.i64_or("Oldest", 0) ?? 0).to_i32()
+    let newest = (c.i64_or("Newest", 0) ?? 0).to_i32()
     let p_opt: Option<std.json.Cursor> = try c.field("Posts")
     if p_opt is .Some(pc) {
         let cur = pc
         loop {
-            let el = cur.next_elem() catch { _ => break }
+            let el = cur.next_elem() ?? break
             let .Some(item) = el else { break }
             let row = ArchivePostRow {
-                id: (item.i64_or("ID", 0) catch { _ => 0 }).to_i32(),
-                date: (item.i64_or("Date", 0) catch { _ => 0 }).to_i32(),
-                grouped_id: item.i64_or("GroupedID", 0) catch { _ => 0 },
+                id: (item.i64_or("ID", 0) ?? 0).to_i32(),
+                date: (item.i64_or("Date", 0) ?? 0).to_i32(),
+                grouped_id: item.i64_or("GroupedID", 0) ?? 0,
                 views: match (try { item.field("Views")?.as_i64()? }) { .Ok(v) => .Some(v.to_i32()), .Err(_) => .None },
                 forwards: match (try { item.field("Forwards")?.as_i64()? }) { .Ok(v) => .Some(v.to_i32()), .Err(_) => .None },
                 reactions: match (try { item.field("Reactions")?.as_i64()? }) { .Ok(v) => .Some(v.to_i32()), .Err(_) => .None },
                 comments: match (try { item.field("Comments")?.as_i64()? }) { .Ok(v) => .Some(v.to_i32()), .Err(_) => .None },
                 reaction_counts_json: match (try { item.field("ReactionCounts")?.raw()? }) {
                     .Ok(rb) => {
-                        let s = rb.to_str() catch { _ => "" }
+                        let s = rb.to_str() ?? ""
                         if s.is_empty() || s == "null" { .None } else { .Some(move s) }
                     },
                     .Err(_) => .None
@@ -112,27 +112,27 @@ priv fn parse_archive_page_json(c: std.json.Cursor) -> (Vec<ArchivePostRow>, Vec
             }
             let cnt_opt: Option<std.json.Cursor> = try item.field("Content")
             if cnt_opt is .Some(cc) {
-                let raw_c = cc.raw() catch { _ => [] }
-                let raw_s = raw_c.to_str() catch { _ => "" }
+                let raw_c = cc.raw() ?? []
+                let raw_s = raw_c.to_str() ?? ""
                 if !raw_s.is_empty() && raw_s != "null" {
                     row.has_content = true
-                    row.text = cc.str_or("Text", "") catch { _ => "" }
-                    row.edited_at = (cc.i64_or("EditedAt", 0) catch { _ => 0 }).to_i32()
-                    row.media_id = cc.i64_or("MediaID", 0) catch { _ => 0 }
-                    row.downloadable = cc.bool_or("Downloadable", false) catch { _ => false }
+                    row.text = cc.str_or("Text", "") ?? ""
+                    row.edited_at = (cc.i64_or("EditedAt", 0) ?? 0).to_i32()
+                    row.media_id = cc.i64_or("MediaID", 0) ?? 0
+                    row.downloadable = cc.bool_or("Downloadable", false) ?? false
                     row.links_json = match (try { cc.field("Links")?.raw()? }) {
                         .Ok(lb) => {
-                            let ls = lb.to_str() catch { _ => "[]" }
+                            let ls = lb.to_str() ?? "[]"
                             if ls.is_empty() || ls == "null" { "[]" } else { move ls }
                         },
                         .Err(_) => "[]"
                     }
                     let m_opt: Option<std.json.Cursor> = try cc.field("Media")
                     if m_opt is .Some(mc) {
-                        let mb = mc.raw() catch { _ => [] }
-                        let ms = mb.to_str() catch { _ => "" }
+                        let mb = mc.raw() ?? []
+                        let ms = mb.to_str() ?? ""
                         if !ms.is_empty() && ms != "null" {
-                            row.media_size = mc.i64_or("size", 0) catch { _ => 0 }
+                            row.media_size = mc.i64_or("size", 0) ?? 0
                             row.media_json = .Some(move ms)
                         }
                     }
@@ -145,13 +145,22 @@ priv fn parse_archive_page_json(c: std.json.Cursor) -> (Vec<ArchivePostRow>, Vec
     if d_opt is .Some(dc) {
         let cur = dc
         loop {
-            let el = cur.next_elem() catch { _ => break }
+            let el = cur.next_elem() ?? break
             let .Some(item) = el else { break }
-            let id = item.as_i64() catch { _ => continue }
+            let id = item.as_i64() ?? continue
             if id > 0 { deleted.push(id.to_i32()) }
         }
     }
     (move posts, move deleted, oldest, newest)
+}
+
+test "archive pages keep valid rows and default mistyped optional fields" {
+    let page = std.json.Cursor.new("{\"Oldest\":false,\"Newest\":9,\"Posts\":[{\"ID\":\"bad\"},{\"ID\":9,\"Content\":{\"Text\":123,\"Downloadable\":\"yes\",\"Media\":{\"size\":false}}}],\"Deleted\":[1,\"bad\",3]}")
+    let (posts, deleted, oldest, newest) = parse_archive_page_json(page)
+    assert oldest == 0i32 && newest == 9i32
+    assert posts.len() == 1 && posts[0].id == 9i32 && posts[0].has_content
+    assert posts[0].text.is_empty() && !posts[0].downloadable && posts[0].media_size == 0
+    assert deleted == [1i32, 3i32]
 }
 
 priv fn download_stats_transfer(
@@ -177,16 +186,16 @@ priv fn download_stats_transfer(
         let req = "{\"Op\":\"v3/stats media\",\"Target\":\"${f.chat}\",\"Message\":${f.post_id},\"Output\":${std.json.encode(dest)},\"Timeout\":$timeout_ns,\"Archive\":{\"MediaID\":${f.media_id}}}"
         let raw = daemon_call_json(dir, profile, req, timeout_ns)?
         let c = std.json.Cursor.new(raw)
-        let ok = c.bool_or("ok", false) catch { _ => false }
-        let retry_after = c.i64_or("retry_after_seconds", 0) catch { _ => 0 }
+        let ok = c.bool_or("ok", false) ?? false
+        let retry_after = c.i64_or("retry_after_seconds", 0) ?? 0
         if !ok {
-            let err = c.str_or("error", "media download failed") catch { _ => "media download failed" }
+            let err = c.str_or("error", "media download failed") ?? "media download failed"
             let now_s = std.sys.Clock.wall().ns / 1_000_000_000
             let next_retry = now_s + std.num.max(60, retry_after)
             let _ = try store.finish_transfer(f, "", next_retry)
             fail operational(move err)
         }
-        let got_b = c.i64_or("bytes", 0) catch { _ => 0 }
+        let got_b = c.i64_or("bytes", 0) ?? 0
         let meta = std.sys.Fs.lstat(dest) catch { _ => fail operational("invalid archive download") }
         if !(meta.kind is .File) || (meta.mode & 0o077u16) != 0u16 || meta.len.to_i64() != f.size || got_b != f.size {
             let _ = try posix_unlink(dest)
@@ -252,15 +261,15 @@ priv fn download_stats_transfer(
     let req = "{\"Op\":\"v3/stats part\",\"Target\":\"${f.chat}\",\"Message\":${f.post_id},\"Timeout\":$timeout_ns,\"Archive\":{\"MediaID\":${f.media_id},\"Size\":${f.size},\"Offset\":${f.received}}}"
     let raw = daemon_call_json(dir, profile, req, timeout_ns)?
     let c = std.json.Cursor.new(raw)
-    let ok = c.bool_or("ok", false) catch { _ => false }
-    let retry_after = c.i64_or("retry_after_seconds", 0) catch { _ => 0 }
+    let ok = c.bool_or("ok", false) ?? false
+    let retry_after = c.i64_or("retry_after_seconds", 0) ?? 0
     if !ok {
-        let err = c.str_or("error", "media part download failed") catch { _ => "media part download failed" }
+        let err = c.str_or("error", "media part download failed") ?? "media part download failed"
         let now_s = std.sys.Clock.wall().ns / 1_000_000_000
         let _ = try store.finish_transfer(f, "", now_s + std.num.max(60, retry_after))
         fail operational(move err)
     }
-    let part_b64 = c.str_or("archive_part", "") catch { _ => "" }
+    let part_b64 = c.str_or("archive_part", "") ?? ""
     let part_bytes = std.enc.base64_decode_vec(part_b64, std.enc.Base64.Standard) catch {
         _ => fail operational("incomplete archive range")
     }
@@ -306,14 +315,14 @@ priv fn poll_one_channel(
     let insp_req = "{\"Op\":\"v3/channel inspect\",\"Target\":${std.json.encode(target)},\"Timeout\":$timeout_ns}"
     let insp_raw = daemon_call_json(dir, profile, insp_req, timeout_ns)?
     let ic = std.json.Cursor.new(insp_raw)
-    if !(ic.bool_or("ok", false) catch { _ => false }) {
-        fail operational(ic.str_or("error", "channel inspect failed") catch { _ => "channel inspect failed" })
+    if !(ic.bool_or("ok", false) ?? false) {
+        fail operational(ic.str_or("error", "channel inspect failed") ?? "channel inspect failed")
     }
-    let chat = ic.i64_or("chat", 0) catch { _ => 0 }
+    let chat = ic.i64_or("chat", 0) ?? 0
     if chat == 0 || (t.chat != 0 && chat != t.chat) { fail operational("channel identity changed") }
     let ch = ic.field("channel") catch { _ => fail operational("missing channel details") }
-    let kind = ch.str_or("kind", "") catch { _ => "" }
-    let can_stats = ch.bool_or("can_view_stats", false) catch { _ => false }
+    let kind = ch.str_or("kind", "") ?? ""
+    let can_stats = ch.bool_or("can_view_stats", false) ?? false
     let subs: Option<i64> = match (try { ch.field("participants")?.as_i64()? }) { .Ok(v) => .Some(v), .Err(_) => .None }
     if kind == "supergroup" && (!t.revision.is_empty() || !can_stats) {
         fail operational("supergroup collection requires access to admin statistics")
@@ -333,7 +342,7 @@ priv fn poll_one_channel(
         let p_req = "{\"Op\":\"v3/stats posts\",\"Target\":\"$chat\",\"Limit\":100,\"Timeout\":$timeout_ns,\"Archive\":{\"Content\":$want_content}}"
         let p_raw = daemon_call_json(dir, profile, p_req, timeout_ns)?
         let pc = std.json.Cursor.new(p_raw)
-        if pc.bool_or("ok", false) catch { _ => false } {
+        if pc.bool_or("ok", false) ?? false {
             let pg_opt: Option<std.json.Cursor> = try pc.field("archive_page")
             if pg_opt is .Some(pg) {
                 let (posts, del, oldest, new_id) = parse_archive_page_json(pg)
@@ -358,21 +367,21 @@ priv fn poll_one_channel(
         let s_req = "{\"Op\":\"v3/stats collect\",\"Target\":\"$chat\",\"Timeout\":$timeout_ns}"
         let s_raw = daemon_call_json(dir, profile, s_req, timeout_ns)?
         let sc = std.json.Cursor.new(s_raw)
-        if sc.bool_or("ok", false) catch { _ => false } {
+        if sc.bool_or("ok", false) ?? false {
             let st_opt: Option<std.json.Cursor> = try sc.field("stats")
             if st_opt is .Some(st) {
-                min_d = st.i64_or("min_date", 0) catch { _ => 0 }
-                max_d = st.i64_or("max_date", 0) catch { _ => 0 }
-                st_kind = st.str_or("kind", kind) catch { _ => kind.clone() }
+                min_d = st.i64_or("min_date", 0) ?? 0
+                max_d = st.i64_or("max_date", 0) ?? 0
+                st_kind = st.str_or("kind", kind) ?? kind.clone()
                 let m_opt: Option<std.json.Cursor> = try st.field("metrics")
                 if m_opt is .Some(mc) {
                     let cur = mc
                     loop {
-                        let nf = cur.next_field() catch { _ => break }
+                        let nf = cur.next_field() ?? break
                         let .Some(fld) = nf else { break }
-                        let cv = fld.value.f64_or("current", 0.0) catch { _ => 0.0 }
-                        let pv = fld.value.f64_or("previous", 0.0) catch { _ => 0.0 }
-                        let k = fld.key_raw.to_str() catch { _ => "" }
+                        let cv = fld.value.f64_or("current", 0.0) ?? 0.0
+                        let pv = fld.value.f64_or("previous", 0.0) ?? 0.0
+                        let k = fld.key_raw.to_str() ?? ""
                         metrics.push(PeriodPoint { metric: move k, current: cv, has_prev: true, previous: pv })
                     }
                 }
@@ -380,13 +389,13 @@ priv fn poll_one_channel(
                 if d_opt is .Some(dc) {
                     let cur = dc
                     loop {
-                        let el = cur.next_elem() catch { _ => break }
+                        let el = cur.next_elem() ?? break
                         let .Some(it) = el else { break }
                         daily.push(DailyPoint {
-                            graph: it.str_or("graph", "") catch { _ => "" },
-                            series: it.str_or("series", "") catch { _ => "" },
-                            day: it.str_or("day", "") catch { _ => "" },
-                            value: it.f64_or("value", 0.0) catch { _ => 0.0 },
+                            graph: it.str_or("graph", "") ?? "",
+                            series: it.str_or("series", "") ?? "",
+                            day: it.str_or("day", "") ?? "",
+                            value: it.f64_or("value", 0.0) ?? 0.0,
                         })
                     }
                 }
@@ -394,14 +403,14 @@ priv fn poll_one_channel(
                 if ps_opt is .Some(psc) {
                     let cur = psc
                     loop {
-                        let el = cur.next_elem() catch { _ => break }
+                        let el = cur.next_elem() ?? break
                         let .Some(it) = el else { break }
                         pstats.push(PostStatRow {
-                            kind: it.str_or("kind", "message") catch { _ => "message" },
-                            post_id: (it.i64_or("id", 0) catch { _ => 0 }).to_i32(),
-                            views: (it.i64_or("views", 0) catch { _ => 0 }).to_i32(),
-                            forwards: (it.i64_or("forwards", 0) catch { _ => 0 }).to_i32(),
-                            reactions: (it.i64_or("reactions", 0) catch { _ => 0 }).to_i32(),
+                            kind: it.str_or("kind", "message") ?? "message",
+                            post_id: (it.i64_or("id", 0) ?? 0).to_i32(),
+                            views: (it.i64_or("views", 0) ?? 0).to_i32(),
+                            forwards: (it.i64_or("forwards", 0) ?? 0).to_i32(),
+                            reactions: (it.i64_or("reactions", 0) ?? 0).to_i32(),
                         })
                     }
                 }
@@ -503,15 +512,15 @@ priv fn run_stats_command(r: Request, dir: str, profile: str) -> u8
             let mode = r.flags.get("archive") ?? "stats"
             let insp = daemon_call_json(dir, profile, "{\"Op\":\"v3/channel inspect\",\"Target\":${std.json.encode(r.target)},\"Timeout\":$timeout_ns}", timeout_ns)?
             let ic = std.json.Cursor.new(insp)
-            if !(ic.bool_or("ok", false) catch { _ => false }) {
-                fail operational(ic.str_or("error", "channel inspect failed") catch { _ => "channel inspect failed" })
+            if !(ic.bool_or("ok", false) ?? false) {
+                fail operational(ic.str_or("error", "channel inspect failed") ?? "channel inspect failed")
             }
-            let chat = ic.i64_or("chat", 0) catch { _ => 0 }
+            let chat = ic.i64_or("chat", 0) ?? 0
             let ch = ic.field("channel") catch { _ => fail operational("tracking requires a broadcast channel") }
-            if (ch.str_or("kind", "") catch { _ => "" }) != "channel" {
+            if (ch.str_or("kind", "") ?? "") != "channel" {
                 fail operational("tracking requires a broadcast channel")
             }
-            let uname = if !r.target.starts_with("-") { r.target.clone() } else { ch.str_or("username", "") catch { _ => "" } }
+            let uname = if !r.target.starts_with("-") { r.target.clone() } else { ch.str_or("username", "") ?? "" }
             let s = StatsStore.open(db_path, false)?
             defer StatsStore.close(move s)
             let t = s.track(chat, uname, mode)?
@@ -607,10 +616,10 @@ priv fn run_stats_command(r: Request, dir: str, profile: str) -> u8
                 let t = s.lookup(r.target)?
                 only_chat = t.chat
             }
+            let act = if r.name == "stats backfill" { "stats collect" } else { "stats serve" }
             loop {
                 let list: Vec<StatsTracking> = if only_chat == 0 { s.list()? } else { [s.lookup("$only_chat")?] }
                 for t in list {
-                    let act = if r.name == "stats backfill" { "stats collect" } else { r.name.clone() }
                     let (ev, _) = poll_one_channel(mut s, db_path, dir, profile, act, "${t.chat}", t, timeout_ns)?
                     output(ev)?
                 }
@@ -632,8 +641,8 @@ priv fn run_stats_command(r: Request, dir: str, profile: str) -> u8
                     let h_req = "{\"Op\":\"v3/stats posts\",\"Target\":\"$only_chat\",\"Before\":${t.before},\"Limit\":100,\"Timeout\":$timeout_ns,\"Archive\":{\"Content\":$want_content}}"
                     let h_raw = daemon_call_json(dir, profile, h_req, timeout_ns)?
                     let hc = std.json.Cursor.new(h_raw)
-                    if !(hc.bool_or("ok", false) catch { _ => false }) {
-                        fail operational(hc.str_or("error", "history backfill failed") catch { _ => "history backfill failed" })
+                    if !(hc.bool_or("ok", false) ?? false) {
+                        fail operational(hc.str_or("error", "history backfill failed") ?? "history backfill failed")
                     }
                     let pg = hc.field("archive_page") catch { _ => fail operational("missing archive page") }
                     let (posts, del, oldest, new_id) = parse_archive_page_json(pg)
@@ -659,7 +668,7 @@ priv fn run_stats_command(r: Request, dir: str, profile: str) -> u8
                 // Sleep until next interval (bounded check every 5s via poll)
                 let sleep_ms = std.num.clamp(interval_ns / 1_000_000, 250, 5000).to_i32()
                 let pb = std.os.poll_batch(-1i32, 0i16)
-                let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(0), sleep_ms) catch { _ => 0i32 }
+                let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(0), sleep_ms) ?? 0i32
             }
             0
         },

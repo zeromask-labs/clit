@@ -48,7 +48,7 @@ priv fn u32_to_utf8_str(cp: u32) -> Option<str> {
         b.push((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
         b.push((0x80u32 | (cp & 0x3fu32)).to_u8())
     }
-    let s = b.view_of().to_str() catch { _ => return .None }
+    let s = b.view_of().to_str() ?? return .None
     .Some(move s)
 }
 
