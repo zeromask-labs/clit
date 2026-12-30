@@ -58,6 +58,16 @@ def test_photo_preflight_and_passthrough(cli, daemon):
     assert not daemon.uploads
 
 
+def test_album_caption_only_on_first_photo(cli, daemon):
+    first, second = cli.home / "first.png", cli.home / "second.png"
+    Image.new("RGB", (2, 2), "red").save(first)
+    Image.new("RGB", (2, 2), "blue").save(second)
+    caption = "Before and after the renovation"
+    result = cli("media", "album", "me", "--file", first, "--file", second, "--text", caption)
+    assert result["sent_ids"] == [21, 22]
+    assert daemon.album_captions == [caption, ""]
+
+
 def test_photo_byte_limits(cli, daemon):
     path = cli.home / "noise.tif"
     limit = 10 * 1024 * 1024

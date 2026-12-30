@@ -679,11 +679,11 @@ priv const TG_RSA_N_1: str = "e8bb3305c0b52c6cf2afdf7637313489e63e05268e5badb601
 priv fn tg_rsa_key(fps: Vec<i64>) -> Option<(i64, Vec<u8>)> {
     for fp in fps {
         if fp == TG_RSA_FP_0 {
-            let n = std.enc.hex_decode_vec(TG_RSA_N_0) catch { _ => continue }
+            let n = std.enc.hex_decode_vec(TG_RSA_N_0) ?? continue
             return .Some((fp, move n))
         }
         if fp == TG_RSA_FP_1 {
-            let n = std.enc.hex_decode_vec(TG_RSA_N_1) catch { _ => continue }
+            let n = std.enc.hex_decode_vec(TG_RSA_N_1) ?? continue
             return .Some((fp, move n))
         }
     }

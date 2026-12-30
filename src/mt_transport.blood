@@ -102,10 +102,10 @@ priv fn load_session_json(text: str) -> SessionData fails { Problem } {
     }
     if ver != 1 { fail operational("unsupported session version") }
     let d = c.field("Data") catch { _ => fail operational("invalid session") }
-    let dc = (d.i64_or("DC", 2) catch { _ => 2 }).to_i32()
-    let addr = d.str_or("Addr", "") catch { _ => "" }
-    let ak_b64 = d.str_or("AuthKey", "") catch { _ => "" }
-    let akid_b64 = d.str_or("AuthKeyID", "") catch { _ => "" }
+    let dc = (d.i64_or("DC", 2) ?? 2).to_i32()
+    let addr = d.str_or("Addr", "") ?? ""
+    let ak_b64 = d.str_or("AuthKey", "") ?? ""
+    let akid_b64 = d.str_or("AuthKeyID", "") ?? ""
     let ak: Vec<u8> = if ak_b64.is_empty() { [] } else {
         std.enc.base64_decode_vec(ak_b64, std.enc.Base64.Standard) catch {
             _ => fail operational("invalid session auth key")
@@ -116,10 +116,10 @@ priv fn load_session_json(text: str) -> SessionData fails { Problem } {
             _ => fail operational("invalid session auth key id")
         }
     }
-    let salt = d.i64_or("Salt", 0) catch { _ => 0 }
-    let offset_ns = d.i64_or("ServerTimeOffset", 0) catch { _ => 0 }
-    let user_id = d.i64_or("UserID", 0) catch { _ => 0 }
-    let bot = d.bool_or("Bot", false) catch { _ => false }
+    let salt = d.i64_or("Salt", 0) ?? 0
+    let offset_ns = d.i64_or("ServerTimeOffset", 0) ?? 0
+    let user_id = d.i64_or("UserID", 0) ?? 0
+    let bot = d.bool_or("Bot", false) ?? false
     let dcs: Map<i32, DcAuthKey> = Map.new()
     // Optional non-home DCs
     let dcs_opt: Option<std.json.Cursor> = try { d.field("DCs")? }
@@ -127,13 +127,13 @@ priv fn load_session_json(text: str) -> SessionData fails { Problem } {
         for dc_id in [1i32, 2i32, 3i32, 4i32, 5i32] {
             let entry_opt: Option<std.json.Cursor> = try { dc_map.field("$dc_id")? }
             if entry_opt is .Some(ec) {
-                let e_ak_s = ec.str_or("AuthKey", "") catch { _ => "" }
-                let e_id_s = ec.str_or("AuthKeyID", "") catch { _ => "" }
+                let e_ak_s = ec.str_or("AuthKey", "") ?? ""
+                let e_id_s = ec.str_or("AuthKeyID", "") ?? ""
                 if !e_ak_s.is_empty() && !e_id_s.is_empty() {
-                    let e_ak = std.enc.base64_decode_vec(e_ak_s, std.enc.Base64.Standard) catch { _ => continue }
-                    let e_id = std.enc.base64_decode_vec(e_id_s, std.enc.Base64.Standard) catch { _ => continue }
-                    let e_salt = ec.i64_or("Salt", 0) catch { _ => 0 }
-                    let e_auth = ec.bool_or("Authorized", false) catch { _ => false }
+                    let e_ak = std.enc.base64_decode_vec(e_ak_s, std.enc.Base64.Standard) ?? continue
+                    let e_id = std.enc.base64_decode_vec(e_id_s, std.enc.Base64.Standard) ?? continue
+                    let e_salt = ec.i64_or("Salt", 0) ?? 0
+                    let e_auth = ec.bool_or("Authorized", false) ?? false
                     if e_ak.len() == 256 && e_id.len() == 8 {
                         dcs.insert(dc_id, DcAuthKey { auth_key: move e_ak, auth_key_id: move e_id, salt: e_salt, authorized: e_auth })
                     }
@@ -203,7 +203,7 @@ priv fn load_session_file(path: str) -> Option<SessionData> needs { std.sys.Fs }
 priv fn save_session_file(path: str, s: SessionData)
     needs { std.sys.Fs, std.os.Libc, std.sys.Random, Posix } fails { Problem } {
     let data = std.text.into_bytes(save_session_json(s))
-    let parent = std.path.parent(path) catch { _ => "." }
+    let parent = std.path.parent(path) ?? "."
     let tok = random_base32_token()?
     let tmp = "$parent/.session-$tok.tmp"
     let fd = posix_open_fd(tmp, std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY, 0o600u32) catch {
@@ -244,7 +244,7 @@ priv fn fd_write_all(fd: std.os.Fd, data: [u8], deadline_ns: u64)
                         std.num.clamp(((deadline_ns - now) / 1_000_000).to_i64(), 1, 1000).to_i32()
                     }
                     let pb = std.os.poll_batch(fd.borrow().raw_fd(), 4i16) // POLLOUT
-                    let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), rem_ms) catch { _ => 0i32 }
+                    let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), rem_ms) ?? 0i32
                     continue
                 }
                 fail operational("Telegram socket write failed")
@@ -269,7 +269,7 @@ priv fn fd_read_exact(fd: std.os.Fd, n: u64, deadline_ns: u64) -> Vec<u8>
                         std.num.clamp(((deadline_ns - now) / 1_000_000).to_i64(), 1, 500).to_i32()
                     }
                     let pb = std.os.poll_batch(fd.borrow().raw_fd(), 1i16) // POLLIN
-                    let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), rem_ms) catch { _ => 0i32 }
+                    let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), rem_ms) ?? 0i32
                     continue
                 }
                 fail operational("Telegram socket read failed")
@@ -554,7 +554,7 @@ pub fn MtConn.connect(
         _ => { std.sys.Net.close_quiet(move fd); fail operational("random source failed") }
     }
     let sid_r = TlReader.new(sid_b)
-    let session_id = sid_r.i64() catch { _ => 1 }
+    let session_id = sid_r.i64() ?? 1
     MtConn {
         fd,
         dc,
@@ -659,6 +659,7 @@ priv fn wrap_init_layer(app_id: i32, query: [u8]) -> Vec<u8> {
     w.buf
 }
 
+// A failed acknowledgement must not mask an RPC result or discard received updates.
 priv fn MtConn.flush_acks(mut c: MtConn, deadline_ns: u64)
     needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
     if c.pending_acks.is_empty() { return }
@@ -702,7 +703,7 @@ pub fn MtConn.invoke(mut c: MtConn, query: [u8], timeout_ns: u64) -> TlObj
             for item in move items {
                 if item.cid == TL_RPC_RESULT && item.i64("req_msg_id") == req_id {
                     c.initialized = true
-                    c.flush_acks(deadline) catch { _ => () }
+                    c.flush_acks(deadline) ?? ()
                     let res = item.into_obj("result")
                     if res.cid == TL_RPC_ERROR {
                         fail rpc_problem(res.i32("error_code"), res.str("error_message"))
@@ -754,7 +755,7 @@ pub fn MtConn.poll_updates(mut c: MtConn, wait_ms: i32) -> Vec<TlObj>
     needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
     let out = std.mem.take(mut c.queued_updates)
     let pb = std.os.poll_batch(c.fd.borrow().raw_fd(), 1i16) // POLLIN
-    let n = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), wait_ms) catch { _ => 0i32 }
+    let n = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), wait_ms) ?? 0i32
     if n <= 0i32 { return out }
     let deadline = std.sys.Clock.now() + 5_000_000_000
     let (_, _, msg) = c.recv_encrypted(deadline)?
@@ -766,7 +767,7 @@ pub fn MtConn.poll_updates(mut c: MtConn, wait_ms: i32) -> Vec<TlObj>
             out.push(move item)
         }
     }
-    c.flush_acks(deadline) catch { _ => () }
+    c.flush_acks(deadline) ?? ()
     out
 }
 

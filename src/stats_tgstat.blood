@@ -12,7 +12,7 @@ priv fn tgstat_check_envelope(mut source: std.json.Cursor) -> std.json.Cursor fa
     if !source.at_end() { fail operational("invalid TGStat JSON") }
     let status = c.str_or("status", "") catch { _ => fail operational("invalid TGStat JSON") }
     if status != "ok" {
-        let err = c.str_or("error", "") catch { _ => "" }
+        let err = c.str_or("error", "") ?? ""
         if err is "token_invalid" | "empty_token" | "no_active_subscription" | "quota_requests_reached" |
                   "quota_channel_reached" | "quota_foreign_channel" | "outdated_statistics" |
                   "channel_not_found" | "flood_control_10" | "flood_control_60" {
@@ -35,7 +35,7 @@ priv fn tgstat_parse_points(
     loop {
         let elem = resp.next_elem() catch { _ => fail operational("unexpected TGStat response format") }
         let .Some(row) = elem else { break }
-        let period = row.str_or("period", "") catch { _ => "" }
+        let period = row.str_or("period", "") ?? ""
         if (try std.time.parse_date(period)).is_err() || !seen.insert_str_view(period) {
             fail operational("expected unique TGStat daily periods (YYYY-MM-DD)")
         }
@@ -144,18 +144,18 @@ priv fn fetch_tgstat(username: str, start_day: str, end_day: str, metric: str, t
     tgstat_http_get(info_url, mut body)?
     let source = std.json.Cursor.new(body)
     let info = tgstat_check_envelope(mut source)?
-    let tgstat_id = info.i64_or("id", 0) catch { _ => 0 }
-    let tg_id = info.i64_or("tg_id", 0) catch { _ => 0 }
-    let uname = info.str_or("username", "") catch { _ => "" }
+    let tgstat_id = info.i64_or("id", 0) ?? 0
+    let tg_id = info.i64_or("tg_id", 0) ?? 0
+    let uname = info.str_or("username", "") ?? ""
     let matched = std.text.eq_ignore_ascii_case(uname.strip_prefix("@") ?? uname.clone(), clean)
     if !matched {
         let act_opt: Option<std.json.Cursor> = try info.field("active_usernames")
         if act_opt is .Some(ac) {
             let cur = ac
             loop {
-                let el = cur.next_elem() catch { _ => break }
+                let el = cur.next_elem() ?? break
                 let .Some(item) = el else { break }
-                let s = item.as_str() catch { _ => continue }
+                let s = item.as_str() ?? continue
                 if std.text.eq_ignore_ascii_case(s.strip_prefix("@") ?? s.clone(), clean) {
                     matched = true
                     break
@@ -204,7 +204,11 @@ test "TGStat JSON envelope and daily points parsing" {
 
     let err_json = "{\"status\":\"error\",\"error\":\"token_invalid\"}"
     let err_source = std.json.Cursor.new(err_json)
-    assert (try tgstat_check_envelope(mut err_source)).is_err()
+    assert (try tgstat_check_envelope(mut err_source)) is .Err(Problem { code: 1, message: "TGStat error: token_invalid" })
+    for err in ["{\"status\":\"error\",\"error\":{\"token\":\"private\"}}", "{\"status\":\"error\",\"error\":\"private\"}"] {
+        let bad = std.json.Cursor.new(err)
+        assert (try tgstat_check_envelope(mut bad)) is .Err(Problem { code: 1, message: "TGStat did not return a successful response" })
+    }
 }
 
 test "TGStat requires one complete envelope and one consistent nonempty series" {

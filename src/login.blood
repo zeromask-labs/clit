@@ -153,7 +153,7 @@ priv fn auth_user_id(auth_obj: TlObj) -> i64 fails { Problem } {
 
 priv fn write_private_file(path: str, content: str)
     needs { std.sys.Fs, std.os.Libc, std.sys.Random, Posix } fails { Problem } {
-    let parent = std.path.parent(path) catch { _ => "." }
+    let parent = std.path.parent(path) ?? "."
     let tok = random_base32_token()?
     let tmp = "$parent/.qr-$tok.tmp"
     let fd = posix_open_fd(tmp, std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY, 0o600u32) catch {
@@ -184,8 +184,8 @@ priv fn open_in_browser(path: str) -> bool needs { std.sys.Fs, std.sys.Env, std.
         let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
         return res.is_some()
     }
-    let display = (std.sys.Env.var_strict("DISPLAY") catch { _ => .None }) ?? ""
-    let wayland = (std.sys.Env.var_strict("WAYLAND_DISPLAY") catch { _ => .None }) ?? ""
+    let display = std.sys.Env.var("DISPLAY") ?? ""
+    let wayland = std.sys.Env.var("WAYLAND_DISPLAY") ?? ""
     if display.is_empty() && wayland.is_empty() { return false }
     let cmd = std.sys.command("xdg-open")
     std.sys.arg(mut cmd, path.clone())
@@ -242,7 +242,7 @@ priv fn run_login(dir: str, profile: str, phone_mode: bool, cli_qr: bool, test_a
     }
 
     let sess_path = "$dir/session.json"
-    let sess = (load_session_file(sess_path) catch { _ => .None }) ?? SessionData {}
+    let sess = (load_session_file(sess_path) ?? .None) ?? SessionData {}
     let conn = MtConn.connect(
         sess.dc, sess.addr, acc.app_id, sess.auth_key, sess.auth_key_id,
         sess.salt, sess.time_offset, false, 25_000_000_000
@@ -318,7 +318,7 @@ priv fn run_login(dir: str, profile: str, phone_mode: bool, cli_qr: bool, test_a
         loop {
             if std.sys.Clock.now() >= deadline { fail operational("QR login timed out") }
             if sigs is .Some(sw) {
-                if (std.sys.Signals.try_recv(sw) catch { _ => .None }).is_some() {
+                if (std.sys.Signals.try_recv(sw) ?? .None).is_some() {
                     fail operational("login cancelled")
                 }
             }
@@ -394,13 +394,13 @@ priv fn run_login(dir: str, profile: str, phone_mode: bool, cli_qr: bool, test_a
                                         let _ = try posix_unlink(qr_path)
                                         use_cli_qr = true
                                         std.sys.Stdio.eprintln("Could not open browser; rendering QR in terminal")
-                                        let qr_s = qr_terminal_string(url)?
-                                        let _ = std.sys.Stdio.write_err_bytes(qr_s) catch { _ => () }
                                     }
                                 }
-                            } else {
+                            }
+                            if use_cli_qr {
                                 let qr_s = qr_terminal_string(url)?
-                                let _ = std.sys.Stdio.write_err_bytes(qr_s) catch { _ => () }
+                                // Keep polling on stderr failure. Never echo the token in an error.
+                                std.sys.Stdio.write_err_bytes(qr_s) ?? ()
                             }
                             last_url = move url
                         }
@@ -410,11 +410,11 @@ priv fn run_login(dir: str, profile: str, phone_mode: bool, cli_qr: bool, test_a
                         let refresh_at = std.sys.Clock.now() + wait_sec.to_u64() * 1_000_000_000
                         while std.sys.Clock.now() < refresh_at && std.sys.Clock.now() < deadline {
                             if sigs is .Some(sw) {
-                                if (std.sys.Signals.try_recv(sw) catch { _ => .None }).is_some() {
+                                if (std.sys.Signals.try_recv(sw) ?? .None).is_some() {
                                     fail operational("login cancelled")
                                 }
                             }
-                            let batches = conn.poll_updates(500i32) catch { _ => [] }
+                            let batches = conn.poll_updates(500i32) ?? []
                             let got_login = false
                             for b in move batches {
                                 if b.cid == CT_UPDATE_SHORT && b.obj("update").cid == CT_UPDATE_LOGIN_TOKEN {

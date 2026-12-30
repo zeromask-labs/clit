@@ -245,7 +245,7 @@ priv fn mt_send_album(
         w.i64(phash)
         w.bytes(fref.view_of())
         w.i64(rid)
-        w.str(if idx == 0 { caption.clone() } else { "" })
+        if idx == 0 { w.str(caption) } else { w.str("") }
     }
     let res = c.invoke(w.buf.view_of(), timeout_ns)?
     let ids: Vec<i32> = []
@@ -382,7 +382,7 @@ priv fn mt_download_to_file(mut c: MtClient, p: PeerInfo, msg_id: i32, dest: str
     if expected_media_id != 0 && mid != expected_media_id {
         fail operational("media changed on post $msg_id")
     }
-    let parent = std.path.parent(dest) catch { _ => "." }
+    let parent = std.path.parent(dest) ?? "."
     let tok = random_base32_token()?
     let tmp = "$parent/.clit-download-$tok"
     let fd = posix_open_fd(tmp, std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY, 0o600u32) catch {

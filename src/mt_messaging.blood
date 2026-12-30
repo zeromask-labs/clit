@@ -757,7 +757,7 @@ priv fn mt_wait_incoming(
         let now = std.sys.Clock.now()
         if now >= deadline { fail operational("timeout waiting for an incoming message") }
         let rem_ms = std.num.clamp(((deadline - now) / 1_000_000).to_i64(), 10, 500).to_i32()
-        let batches = c.conn.poll_updates(rem_ms) catch { _ => [] }
+        let batches = c.conn.poll_updates(rem_ms) ?? []
         for b in move batches { c.dispatch_updates(b, mut bus) }
         let (evs, _) = bus.drain(sub_id)
         for ev in evs {

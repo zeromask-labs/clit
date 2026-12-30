@@ -196,10 +196,10 @@ priv fn parse_daily_graph_json(graph_name: str, raw_json: str, mut daily_out: Ve
     if n_opt is .Some(nc) {
         let cur = nc
         loop {
-            let nf = cur.next_field() catch { _ => break }
+            let nf = cur.next_field() ?? break
             let .Some(fld) = nf else { break }
-            let k = fld.key_raw.to_str() catch { _ => continue }
-            let v = fld.value.as_str() catch { _ => continue }
+            let k = fld.key_raw.to_str() ?? continue
+            let v = fld.value.as_str() ?? continue
             names_map.insert(move k, move v)
         }
     }
@@ -207,17 +207,17 @@ priv fn parse_daily_graph_json(graph_name: str, raw_json: str, mut daily_out: Ve
     let series_list: Vec<(str, Vec<Option<f64>>)> = []
     let cur_cols = cols_c
     loop {
-        let el = cur_cols.next_elem() catch { _ => break }
+        let el = cur_cols.next_elem() ?? break
         let .Some(col) = el else { break }
         let cc = col
-        let first_el = cc.next_elem() catch { _ => continue }
+        let first_el = cc.next_elem() ?? continue
         let .Some(key_c) = first_el else { continue }
-        let key = key_c.as_str() catch { _ => continue }
+        let key = key_c.as_str() ?? continue
         if key == "x" {
             loop {
-                let vel = cc.next_elem() catch { _ => break }
+                let vel = cc.next_elem() ?? break
                 let .Some(vc) = vel else { break }
-                let ts = vc.as_i64() catch { _ => continue }
+                let ts = vc.as_i64() ?? continue
                 let sec = if ts >= 1_000_000_000_000 { ts / 1000 } else { ts }
                 let date_s = std.time.format_rfc3339(std.time.Timestamp { ns: sec * 1_000_000_000 })
                 if date_s.len() >= 10 { days.push(date_s[0..10].clone()) }
@@ -227,7 +227,7 @@ priv fn parse_daily_graph_json(graph_name: str, raw_json: str, mut daily_out: Ve
             let label = label_opt ?? key.clone()
             let vals: Vec<Option<f64>> = []
             loop {
-                let vel = cc.next_elem() catch { _ => break }
+                let vel = cc.next_elem() ?? break
                 let .Some(vc) = vel else { break }
                 let f_opt: Option<f64> = try vc.as_f64()
                 vals.push(f_opt)
