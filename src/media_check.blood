@@ -100,7 +100,7 @@ priv fn validate_ogg_opus(data: [u8]) -> i32 fails { Problem } {
 priv const PHOTO_MAX_BYTES: u64 = 10 * 1024 * 1024
 priv const PHOTO_ERROR: str = "photos must be valid JPEG, PNG, TIFF or TGA images up to 10 MiB"
 
-// image.inspect validates classic TIFF, but Blood 0.0.26 ignores Orientation.
+// image.inspect validates classic TIFF but ignores Orientation.
 // Read only the first image directory. Tag 274 is one inline SHORT.
 priv fn tiff_orientation(data: [u8]) -> Option<u16> {
     let r = std.bytes.Reader.new(data)

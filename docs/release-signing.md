@@ -102,8 +102,14 @@ blood pkg fetch
 CLIT_VERSION=$(scripts/next-version.sh minor) scripts/stage-release.sh
 ```
 
-This writes unsigned files to `bin/staging/vVERSION`. For a local signed
-build on a trusted host, set `CLIT_SIGNING_KEY` to the absolute path of the
+This writes unsigned files to `bin/staging/vVERSION`. CI runs `blood pkg fetch`
+on each native runner to cache its pinned AWS-LC archive. For a local build
+of all three targets, first run `blood build --target TARGET -o bin/clit-TARGET`
+online for each non-host target (`macos-arm64`, `linux-x64`, or `linux-arm64`)
+with a suitable cross-compiler and sysroot. The packaging script uses
+`--frozen` and cannot download missing archives.
+
+For a local signed build on a trusted host, set `CLIT_SIGNING_KEY` to the absolute path of the
 private key and run `CLIT_VERSION=$(scripts/next-version.sh minor) scripts/package.sh`.
 OpenSSL prompts for the passphrase. The verified files go to `bin/release/vVERSION`.
 

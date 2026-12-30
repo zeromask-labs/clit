@@ -125,7 +125,7 @@ priv fn arguments() -> Vec<str> needs { std.sys.Env } fails { Problem } {
 }
 
 pub fn main() -> u8 {
-    provide { http.Client.Host, std.os.Libc, std.sys.ProcSys, Posix } {
+    provide { TgstatTls, http.Client.Host, std.os.Libc, std.sys.ProcSys, Posix } {
         try { run(arguments()?)? } catch {
             Problem { message, code } => {
                 std.sys.Stdio.write_out("{\"ok\":false,\"error\":${std.json.encode(message)}}\n") catch { std.sys.IoError { .. } => return 1 }
