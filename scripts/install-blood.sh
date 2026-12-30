@@ -2,7 +2,7 @@
 # Install the pinned Blood toolchain for CI and release runners.
 set -eu
 
-BLOOD_VERSION=0.0.26
+BLOOD_VERSION=0.0.27
 BLOOD_TAG="v$BLOOD_VERSION"
 
 os=$(uname -s)
@@ -10,15 +10,15 @@ arch=$(uname -m)
 case "$os/$arch" in
     Darwin/arm64)
         asset="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
-        sha="d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
+        sha="cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a"
         ;;
     Linux/x86_64|Linux/amd64)
         asset="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
-        sha="48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
+        sha="cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a"
         ;;
     Linux/aarch64|Linux/arm64)
         asset="blood-${BLOOD_VERSION}-linux-arm64.tar.gz"
-        sha="5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"
+        sha="ad4bcbe4fe12e65ca046b0d20f3ee0da6071c7149c9a466cf1626da9133971a8"
         ;;
     *)
         echo "Unsupported host for Blood $BLOOD_VERSION: $os/$arch" >&2

@@ -126,9 +126,9 @@ Run `clit --help` for the command overview, `clit COMMAND --help` for flags, and
 
 ## Development
 
-`clit` is written in pure Blood (`package.blood` + `src/*.blood`) with no Go dependency. It implements MTProto 2.0 (AES-256-IGE, 2048-bit DH/RSA/SRP, Layer 236 TL codec), the background profile daemon, interactive phone/QR login, HTML/Markdown formatting, media validation (`image`), HTTPS TGStat imports (`http`/`http.tls`), and the SQLite 3 statistics archive (`bsqlite`).
+`clit` is written in pure Blood (`package.blood` + `src/*.blood`) with no Go dependency. It implements MTProto 2.0 (AES-256-IGE, 2048-bit DH/RSA/SRP, Layer 236 TL codec), the background profile daemon, interactive phone/QR login, HTML/Markdown formatting, media validation (`image`), HTTPS TGStat imports (`http` with `tls.Unaudited`), and the SQLite 3 statistics archive (`bsqlite`).
 
-Build and test from the repository root with Blood 0.0.26 and Clang 16+.
+Build and test from the repository root with Blood 0.0.27 and Clang 16+.
 
 ```sh
 blood pkg fetch
