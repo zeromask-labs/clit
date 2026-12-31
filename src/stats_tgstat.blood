@@ -103,12 +103,6 @@ priv fn read_tgstat_file(path: str) -> std.NonEmptyVec<DailyPoint> needs { std.s
     tgstat_parse_points(mut resp, "", "", "")?
 }
 
-priv fn url_encode_param(s: str) -> str {
-    let out = ""
-    std.enc.push_percent(mut out, s, .Component)
-    out
-}
-
 priv fn tgstat_http_get(url: str, mut out: std.bytes.Bytes)
     needs { http.Client } fails { Problem } {
     let opts = http.RequestOptions {
@@ -138,8 +132,8 @@ priv fn fetch_tgstat(username: str, start_day: str, end_day: str, metric: str, t
     let end_ts = timestamp(end_day) + 86399
     if start_ts <= 0 || end_ts < start_ts { fail usage("provide valid --start-date and --end-date") }
 
-    let encoded = url_encode_param(token)
-    let info_url = "https://api.tgstat.ru/channels/get?token=$encoded&channelId=%40${url_encode_param(clean)}"
+    let encoded = std.enc.percent_encode(token, .Component)
+    let info_url = "https://api.tgstat.ru/channels/get?token=$encoded&channelId=%40${std.enc.percent_encode(clean, .Component)}"
     let body = std.bytes.Bytes.new()
     tgstat_http_get(info_url, mut body)?
     let source = std.json.Cursor.new(body)
@@ -267,7 +261,7 @@ test "TGStat TLS client starts a handshake and rejects a plaintext reply offline
         let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
         defer std.sync.Shared.release<tls.TrustStore>(move roots)
         let conn = tls.Tls.open_client(
-            .Dns { name: "api.tgstat.ru" }, roots, ["http/1.1"], [], [0; 32], std.time.Timestamp { ns: 0 },
+            .Dns { name: "api.tgstat.ru" }, roots, ["http/1.1"], [], [], [0; 32], std.time.Timestamp { ns: 0 },
         )?
         defer tls.Tls.close(move conn)
         let rx: Vec<u8> = []

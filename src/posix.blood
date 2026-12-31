@@ -83,7 +83,7 @@ priv fn posix_open_fd(path: str, flags: i32, mode: u32) -> std.os.Fd needs { std
     }
 }
 
-priv fn posix_pipe() -> (std.os.Fd, std.os.Fd) needs { Posix } fails { Problem } {
+priv fn posix_pipe() -> (std.os.Fd, std.os.Fd) needs { std.os.Libc, Posix } fails { Problem } {
     let fds: [i32; 2] = [0i32, 0i32]
     let _ = Posix.pipe(mut fds) catch { _ => fail operational("cannot create pipe") }
     (std.os.from_raw(fds[0]), std.os.from_raw(fds[1]))

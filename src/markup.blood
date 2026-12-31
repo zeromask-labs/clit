@@ -11,11 +11,7 @@ pub struct MsgEntity {
 }
 
 priv fn utf16_len(s: str) -> i32 {
-    let n: i32 = 0i32
-    for c in s.chars() {
-        if c >= 0x10000 { n += 2i32 } else { n += 1i32 }
-    }
-    n
+    std.text.utf16_count(s).to_i32()
 }
 
 priv fn valid_http_url(raw: str) -> bool {
@@ -200,7 +196,8 @@ priv fn parse_markdown(source: str) -> (str, Vec<MsgEntity>) fails { Problem } {
     let i: u64 = 0
     while i < source.len() {
         // Fenced code block: ```lang\n...\n```
-        if i + 3 <= source.len() && source[i..i + 3] == "```" {
+        let rest = source[i..]
+        if rest.starts_with("```") {
             let nl = source.find_from("\n", i + 3) ?? source.len()
             let lang = source[i + 3..nl].trim()
             let body_start = if nl < source.len() { nl + 1 } else { i + 3 }
@@ -259,28 +256,24 @@ priv fn parse_markdown(source: str) -> (str, Vec<MsgEntity>) fails { Problem } {
             }
         }
         // Paired 2-char markers: **bold**, __italic__, ~~strike~~, ||spoiler||
-        if i + 2 <= source.len() {
-            let m2 = source[i..i + 2].clone()
-            let cid2: u32 = match m2 {
-                "**" => CT_MESSAGE_ENTITY_BOLD,
-                "__" => CT_MESSAGE_ENTITY_ITALIC,
-                "~~" => CT_MESSAGE_ENTITY_STRIKE,
-                "||" => CT_MESSAGE_ENTITY_SPOILER,
-                _ => 0u32
-            }
-            if cid2 != 0u32 {
-                let end_opt: Option<u64> = try source.find_from(m2, i + 2)
-                if end_opt is .Some(end_idx) {
-                    let inner = source[i + 2..end_idx].clone()
-                    let len = utf16_len(inner)
-                    if len > 0i32 {
-                        entities.push(MsgEntity { cid: cid2, offset: utf16_pos, length: len })
-                        out.push(inner)
-                        utf16_pos += len
-                    }
-                    i = end_idx + 2
-                    continue
+        let cid2: u32 = if rest.starts_with("**") { CT_MESSAGE_ENTITY_BOLD }
+            else if rest.starts_with("__") { CT_MESSAGE_ENTITY_ITALIC }
+            else if rest.starts_with("~~") { CT_MESSAGE_ENTITY_STRIKE }
+            else if rest.starts_with("||") { CT_MESSAGE_ENTITY_SPOILER }
+            else { 0u32 }
+        if cid2 != 0u32 {
+            let marker = source[i..i + 2]
+            let end_opt: Option<u64> = try source.find_from(marker, i + 2)
+            if end_opt is .Some(end_idx) {
+                let inner = source[i + 2..end_idx].clone()
+                let len = utf16_len(inner)
+                if len > 0i32 {
+                    entities.push(MsgEntity { cid: cid2, offset: utf16_pos, length: len })
+                    out.push(inner)
+                    utf16_pos += len
                 }
+                i = end_idx + 2
+                continue
             }
         }
         // Paired 1-char marker: *italic* or _italic_
@@ -299,45 +292,15 @@ priv fn parse_markdown(source: str) -> (str, Vec<MsgEntity>) fails { Problem } {
                 }
             }
         }
-        // Backslash escape
-        if source.byte(i) == '\\' && i + 1 < source.len() {
-            let ch_s = source[i + 1..i + 2].clone()
-            out.push(ch_s)
-            utf16_pos += 1i32
-            i += 2
-            continue
-        }
-        // Plain UTF-8 codepoint
-        let b0 = source.byte(i)
-        let clen: u64 = if b0 < 0x80u8 { 1 }
-            else if (b0 & 0xe0u8) == 0xc0u8 { 2 }
-            else if (b0 & 0xf0u8) == 0xe0u8 { 3 }
-            else { 4 }
-        let end = std.num.min(i + clen, source.len())
-        let piece = source[i..end].clone()
-        utf16_pos += if clen == 4 { 2i32 } else { 1i32 }
+        // A backslash escapes one complete UTF-8 character.
+        if source.byte(i) == '\\' && i + 1 < source.len() { i += 1 }
+        let end = i + std.text.decode_char(source, i).len
+        let piece = source[i..end]
+        utf16_pos += utf16_len(piece)
         out.push(piece)
         i = end
     }
     (move out, move entities)
-}
-
-priv fn sort_entities(mut entities: Vec<MsgEntity>) {
-    // Simple insertion sort by (offset ASC, length DESC) — max 100 entities
-    let i: u64 = 1
-    while i < entities.len() {
-        let j = i
-        while j > 0 {
-            let prev = entities[j - 1].clone()
-            let cur = entities[j].clone()
-            let swap = prev.offset > cur.offset || (prev.offset == cur.offset && prev.length < cur.length)
-            if !swap { break }
-            entities[j - 1] = move cur
-            entities[j] = move prev
-            j -= 1
-        }
-        i += 1
-    }
 }
 
 priv fn parse_markup(source: str, format: str) -> (str, Vec<MsgEntity>) fails { Problem } {
@@ -352,8 +315,9 @@ priv fn parse_markup(source: str, format: str) -> (str, Vec<MsgEntity>) fails { 
     if entities.len() > 100 || std.text.char_count(text) > 4096 || text.contains("\0") {
         fail usage("formatted messages allow up to 4096 valid characters and 100 entities")
     }
-    sort_entities(mut entities)
-    (move text, move entities)
+    // Longer entities come first at equal offsets. Preserve the order of exact ties.
+    let sorted = entities.sorted_by_key { e => (e.offset, -e.length) }
+    (move text, move sorted)
 }
 
 priv fn write_tl_entities(mut w: TlWriter, entities: Vec<MsgEntity>) {
@@ -388,6 +352,26 @@ test "HTML and Markdown markup parsing and validation" {
     assert t2 == "bold and site code"
     assert e2.len() == 3
     assert (try parse_markup("[me](tg://user?id=1)", "markdown")).is_err()
+}
+
+test "markup counts UTF-16 units and keeps nested entity order" {
+    let (html, tags) = parse_markup("&#x1F600;<b><i>界🚀</i>!</b>", "html")?
+    assert html == "😀界🚀!"
+    assert tags.len() == 2
+    assert tags[0].cid == CT_MESSAGE_ENTITY_BOLD && tags[0].offset == 2 && tags[0].length == 4
+    assert tags[1].cid == CT_MESSAGE_ENTITY_ITALIC && tags[1].offset == 2 && tags[1].length == 3
+
+    let (_, tied) = parse_markup("<b><i>x</i></b>", "html")?
+    assert tied.len() == 2
+    assert tied[0].cid == CT_MESSAGE_ENTITY_ITALIC && tied[1].cid == CT_MESSAGE_ENTITY_BOLD
+}
+
+test "Markdown preserves whole characters before markers and after escapes" {
+    let (md, spans) = parse_markup("😀**界🚀**\\🌍`x`", "markdown")?
+    assert md == "😀界🚀🌍x"
+    assert spans.len() == 2
+    assert spans[0].offset == 2 && spans[0].length == 3
+    assert spans[1].offset == 7 && spans[1].length == 1
 }
 
 test "markup URLs have a valid host and port without user information" {
