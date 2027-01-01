@@ -1,6 +1,19 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+
+# A local toolchain override can hide a stale CI or dependency pin.
+pin=$(awk -F'"' '/^[[:space:]]*toolchain:/ { print $2 }' package.blood)
+installer=$(sed -n 's/^BLOOD_VERSION=//p' scripts/install-blood.sh)
+locked=$(awk -F'"' '
+    /^[[:space:]]*url:/ { blood = ($2 == "https://github.com/anomalyco/blood.git") }
+    blood && /^[[:space:]]*ref:/ { print $2 }
+' package.lock | sort -u)
+if [ -z "$pin" ] || [ "$installer" != "$pin" ] || [ "$locked" != "refs/tags/v$pin" ]; then
+    echo "Blood version mismatch (manifest $pin, installer $installer, lockfile $locked)" >&2
+    exit 1
+fi
+
 plan=$PWD/scripts/next-version.sh
 work=$(mktemp -d)
 orig="$work/version.blood.orig"

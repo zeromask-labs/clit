@@ -128,7 +128,9 @@ Run `clit --help` for the command overview, `clit COMMAND --help` for flags, and
 
 `clit` is written in Blood (`package.blood` + `src/*.blood`) with no Go dependency. It implements MTProto 2.0 (AES-256-IGE, 2048-bit DH/RSA/SRP, Layer 236 TL codec), the background profile daemon, interactive phone/QR login, HTML/Markdown formatting, media validation (`image`), HTTPS TGStat imports (`http` with `tls.awslc`), and the SQLite 3 statistics archive (`bsqlite`).
 
-Build and test from the repository root with Blood 0.0.29 and Clang 16+. Run `blood pkg fetch` on each build host before going offline. It downloads the pinned [AWS-LC](docs/aws-lc.md) archive for that platform. The binary links AWS-LC statically. Blood's TLS bindings are unaudited.
+Build and test from the repository root with Blood 0.0.30. ARM64 targets require Clang 18+ or Apple Clang 17+. Linux x86-64 requires Clang 16+. Set `BLOOD_CC` to the compiler path if the default Clang is too old.
+
+Run `blood pkg fetch` on each build host before going offline. It downloads the pinned [AWS-LC](docs/aws-lc.md) archive for that platform. The binary links AWS-LC statically. Blood's TLS bindings are unaudited.
 
 ```sh
 blood pkg fetch

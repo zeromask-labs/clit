@@ -1,6 +1,6 @@
 Package {
     name: "clit"
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     src: "src"
     ffi: Ffi {
         symbols: ["fork", "setsid", "pipe", "dup2", "_exit", "chmod", "link", "ftruncate", "geteuid", "isatty", "tcgetattr", "tcsetattr"]
