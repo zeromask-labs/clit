@@ -1,6 +1,6 @@
 # Upgrading clit
 
-Choose `darwin_arm64` for Apple silicon, `linux_arm64` for 64-bit ARM Linux, or `linux_amd64` for 64-bit Intel and AMD Linux. Compare the output of `shasum -a 256 ARCHIVE` with the matching line in the release's `SHA256SUMS`. To [build from source](../README.md#development), use Blood 0.0.29 and Clang 16 or newer. Source builds report `dev`.
+Choose `darwin_arm64` for Apple silicon, `linux_arm64` for 64-bit ARM Linux, or `linux_amd64` for 64-bit Intel and AMD Linux. Compare the output of `shasum -a 256 ARCHIVE` with the matching line in the release's `SHA256SUMS`. To [build from source](../README.md#development), use Blood 0.0.30 with Clang 18+ or Apple Clang 17+ on ARM64, or Clang 16+ on Linux x86-64. Source builds report `dev`.
 
 1. Let any active writes finish. Stop your old daemon for each profile with `clit --profile NAME daemon stop`. This preserves the login.
 2. Replace your executable with the new `clit`. For a packaged release, check that `clit --version` and the `version` field in `clit commands` both match the release you installed.
